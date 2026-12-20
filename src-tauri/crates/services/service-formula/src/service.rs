@@ -1,7 +1,7 @@
 use crate::contracts::{FormulaConfig, FormulaResult};
 use crate::postprocess::normalize_latex;
 use crate::preprocess::FormulaPreprocessor;
-use app_ort::{for_control_flow_config, parse_device_config, OrtInfer, OrtInferExt};
+use app_ort::{for_control_flow_config, parse_device_config, OrtI64Infer};
 use image::RgbImage;
 use shared_contracts::paths::resolve_models_base_dir;
 use std::path::PathBuf;
@@ -9,10 +9,13 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 use tokenizers::Tokenizer;
 
-static FORMULA_ENGINE: OnceLock<Mutex<FormulaEngine>> = OnceLock::new();
+/// 引擎缓存：初始化失败也进缓存（克隆错误串返回给调用方），
+/// 绝不 `panic!` 阻断主程序——缺模型 / 缺词表是用户可恢复状态。
+static FORMULA_ENGINE: OnceLock<Result<Mutex<FormulaEngine>, String>> = OnceLock::new();
 
 struct FormulaEngine {
-    infer: OrtInfer,
+    /// PP-FormulaNet-S 输出为 INT64 token 序列，走原生 i64 抽取会话。
+    infer: OrtI64Infer,
     tokenizer: Tokenizer,
     sos_token_id: i64,
     eos_token_id: i64,
@@ -74,6 +77,41 @@ impl FormulaService {
         (sos_id, eos_id)
     }
 
+    fn build_engine(device_override: Option<&str>) -> Result<Mutex<FormulaEngine>, String> {
+        let model_path = Self::resolve_model_path();
+        if !model_path.exists() {
+            return Err(format!("ONNX 公式模型物理文件不存在: {model_path:?}"));
+        }
+
+        let tokenizer_path = Self::resolve_tokenizer_path();
+        if !tokenizer_path.exists() {
+            return Err(format!("FastTokenizer 物理文件不存在: {tokenizer_path:?}"));
+        }
+
+        let tokenizer = Tokenizer::from_file(&tokenizer_path)
+            .map_err(|e| format!("加载 FastTokenizer 失败 ({tokenizer_path:?}): {e}"))?;
+        let (sos_token_id, eos_token_id) = Self::extract_special_tokens(&tokenizer);
+
+        // 控制流类模型（含 if/loop 子图）必须走 CPU 分区；显式设备串解析失败即显式报错，
+        // 不做静默回退。
+        let onnx_config = if let Some(dev) = device_override {
+            parse_device_config(dev)
+                .map_err(|e| format!("设备串 '{dev}' 解析失败: {e}"))?
+        } else {
+            for_control_flow_config()
+        };
+
+        let infer = OrtI64Infer::new_with_config(&model_path, onnx_config)
+            .map_err(|e| format!("创建 ONNX 公式推理 Session 失败 ({model_path:?}): {e}"))?;
+
+        Ok(Mutex::new(FormulaEngine {
+            infer,
+            tokenizer,
+            sos_token_id,
+            eos_token_id,
+        }))
+    }
+
     pub fn recognize_crop(
         image: &RgbImage,
         config: Option<FormulaConfig>,
@@ -81,37 +119,10 @@ impl FormulaService {
     ) -> Result<FormulaResult, String> {
         let t0 = Instant::now();
 
-        let engine_mutex = FORMULA_ENGINE.get_or_init(|| {
-            let model_path = Self::resolve_model_path();
-            if !model_path.exists() {
-                panic!("ONNX 公式模型物理文件不存在: {:?}", model_path);
-            }
-
-            let tokenizer_path = Self::resolve_tokenizer_path();
-            if !tokenizer_path.exists() {
-                panic!("FastTokenizer 物理文件不存在: {:?}", tokenizer_path);
-            }
-
-            let tokenizer = Tokenizer::from_file(&tokenizer_path)
-                .unwrap_or_else(|e| panic!("加载 FastTokenizer 失败 ({tokenizer_path:?}): {e}"));
-            let (sos_token_id, eos_token_id) = Self::extract_special_tokens(&tokenizer);
-
-            let onnx_config = if let Some(dev) = device_override {
-                parse_device_config(dev).unwrap_or_else(|_| for_control_flow_config())
-            } else {
-                for_control_flow_config()
-            };
-
-            let infer = OrtInfer::new_with_config(&model_path, onnx_config)
-                .unwrap_or_else(|e| panic!("创建 ONNX 公式推理 Session 失败 ({model_path:?}): {e}"));
-
-            Mutex::new(FormulaEngine {
-                infer,
-                tokenizer,
-                sos_token_id,
-                eos_token_id,
-            })
-        });
+        let engine_result = FORMULA_ENGINE.get_or_init(|| Self::build_engine(device_override));
+        let engine_mutex = engine_result
+            .as_ref()
+            .map_err(|err| err.clone())?;
 
         let mut engine = engine_mutex
             .lock()

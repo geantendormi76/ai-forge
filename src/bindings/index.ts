@@ -18,26 +18,6 @@ export * from "./tools/upscale-48k";
 export * from "./tools/translation";
 export * from "./dependencies";
 
-export interface QuotaLogRecord {
-  id: number;
-  tool_name: string;
-  points_deducted: number;
-  created_at: string;
-}
-
-export interface QuotaStatus {
-  success: boolean;
-  device_fingerprint: string;
-  stage: string;
-  daily_limit: number;
-  used_today: number;
-  bonus_points: number;
-  remaining_points: number;
-  status: string;
-  is_offline_pro: boolean;
-  recent_logs?: QuotaLogRecord[];
-}
-
 export async function isPortable(): Promise<boolean> {
   return await invoke<boolean>("is_portable");
 }
@@ -54,10 +34,6 @@ export async function getDiagnosticReport(): Promise<string> {
   return await invoke<string>("get_diagnostic_report");
 }
 
-export async function getQuotaStatus(): Promise<QuotaStatus> {
-  return await invoke<QuotaStatus>("get_quota_status");
-}
-
 export async function getHardwareFingerprint(): Promise<string> {
   return await invoke<string>("get_hardware_fingerprint");
 }
@@ -71,7 +47,6 @@ export const commands = {
   getLogDirPath,
   openLogDir,
   getDiagnosticReport,
-  getQuotaStatus,
   runFormatConvert,
   parsePdf,
   probeVideo,

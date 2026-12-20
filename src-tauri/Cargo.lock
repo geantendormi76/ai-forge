@@ -156,6 +156,7 @@ version = "0.1.0"
 dependencies = [
  "core-onnx-infer",
  "ndarray 0.15.6",
+ "ort",
  "tracing",
 ]
 

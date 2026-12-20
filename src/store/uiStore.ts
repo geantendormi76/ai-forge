@@ -1,9 +1,7 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
 import {
-  getQuotaStatus,
   checkToolDependencies,
-  type QuotaStatus,
   type DependencyItem,
 } from "../bindings/index";
 
@@ -77,37 +75,6 @@ export const useUIStore = defineStore("ui", () => {
     onReady?.();
   };
 
-  // 👑 算力状态中台
-  const showQuotaModal = ref(false);
-  const isQuotaLoading = ref(false);
-  const quota = ref<QuotaStatus>({
-    success: false,
-    device_fingerprint: "",
-    stage: "",
-    daily_limit: 0,
-    used_today: 0,
-    bonus_points: 0,
-    remaining_points: 0,
-    status: "active",
-    is_offline_pro: false,
-    recent_logs: [],
-  });
-
-  const refreshQuota = async () => {
-    if (isQuotaLoading.value) return;
-    isQuotaLoading.value = true;
-    try {
-      const res = await getQuotaStatus();
-      quota.value = res;
-    } catch (e) {
-      console.warn("⚠️ 获取云端算力状态异常:", e);
-    } finally {
-      isQuotaLoading.value = false;
-    }
-  };
-
-  refreshQuota();
-
   const 弹出提示 = (消息: string, 类型: "success" | "error" | "info" = "success") => {
     toast消息.value = 消息;
     toast类型.value = 类型;
@@ -165,10 +132,6 @@ export const useUIStore = defineStore("ui", () => {
     切换侧边栏,
     toolUsageCounts,
     recordToolUsage,
-    showQuotaModal,
-    isQuotaLoading,
-    quota,
-    refreshQuota,
     isDependencyModalOpen,
     dependencyTargetTool,
     dependencyItems,

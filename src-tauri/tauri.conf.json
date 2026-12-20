@@ -33,7 +33,8 @@
       "nsis"
     ],
     "resources": {
-      "resources/bin/*": "bin/"
+      "resources/bin/*": "bin/",
+      "resources/crt/*": "."
     },
     "publisher": "ZiDianAI",
     "shortDescription": "紫电 AI 桌面工坊 - 端侧全能 AI 生产力工具箱",

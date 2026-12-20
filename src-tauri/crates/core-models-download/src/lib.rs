@@ -370,6 +370,44 @@ fn get_tool_manifest_specs(tool_id: &str) -> Vec<DependencyItem> {
                 ],
                 is_ready: false,
             },
+            // 运行时实证读取的辅助文件：词表 / tokenizer 缺失会让对应服务直接报错，
+            // 因此必须随 pdf-parse 工具链一起下发。
+            DependencyItem {
+                id: "ppocrv6-dict".to_string(),
+                name: "PP-OCRv6 字符词表".to_string(),
+                relative_path: "service-ocr/PP-OCRv6_small/ppocrv6_dict.txt".to_string(),
+                size_bytes: 93655,
+                size_formatted: "0.1 MB".to_string(),
+                sha256: "769e7fa79bb297b5f18d8dbd149e364a45bc61f2b3f574e5ea836f0b261c23a6".to_string(),
+                download_urls: vec![
+                    "https://assets.geantendormi.top/models/service-ocr/PP-OCRv6_small/ppocrv6_dict.txt".to_string(),
+                ],
+                is_ready: false,
+            },
+            DependencyItem {
+                id: "pp-formulanet-tokenizer".to_string(),
+                name: "PP-FormulaNet-S 分词器词表".to_string(),
+                relative_path: "service-formula/tokenizer.json".to_string(),
+                size_bytes: 2240079,
+                size_formatted: "2.1 MB".to_string(),
+                sha256: "23d8fa64d068f450b61d6581dac0fe234441770365d64ba39ba74e34079bc022".to_string(),
+                download_urls: vec![
+                    "https://assets.geantendormi.top/models/service-formula/tokenizer.json".to_string(),
+                ],
+                is_ready: false,
+            },
+            DependencyItem {
+                id: "table-structure-dict".to_string(),
+                name: "SLANet 表格结构词表".to_string(),
+                relative_path: "service-table/table_structure_dict.txt".to_string(),
+                size_bytes: 624,
+                size_formatted: "0.6 KB".to_string(),
+                sha256: "e43477e1819efb450e33a2a37d78ba408951bb1c1357901eb62f35dbfa382652".to_string(),
+                download_urls: vec![
+                    "https://assets.geantendormi.top/models/service-table/table_structure_dict.txt".to_string(),
+                ],
+                is_ready: false,
+            },
         ],
         "format" | "format-converter" | "tool-format-convert" => vec![],
         _ => vec![],

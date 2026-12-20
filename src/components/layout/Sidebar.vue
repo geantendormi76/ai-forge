@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { onMounted } from 'vue';
 import { useUIStore } from '../../store/uiStore';
 import ShinyText from '../effects/ShinyText.vue';
 import {
@@ -10,12 +9,7 @@ import {
   FileText,
   Scan,
   PanelLeftClose,
-  PanelLeftOpen,
-  User,
-  Flame,
-  Workflow,
-  Database,
-  Wand2
+  PanelLeftOpen
 } from 'lucide-vue-next';
 
 const ui = useUIStore();
@@ -30,30 +24,9 @@ const mainWorkbenches = [
   { id: 'asr', label: '视频字幕生成', icon: Film },
 ];
 
-// 2. 🌟 未来核心算力前瞻规划
-const extensionOperators = [
-  { id: 'rpa', label: 'RPA 自动化', icon: Workflow },
-  { id: 'rag', label: 'RAG 知识库', icon: Database },
-  { id: 'ai_edit', label: 'AI 无痕修改', icon: Wand2 },
-];
-
 const switchView = (id: string) => {
-  if (['home', 'trans', 'upscale', 'format', 'asr', 'pdf'].includes(id)) {
-    ui.navigateToTool(id as any);
-  } else {
-    const target = extensionOperators.find((o) => o.id === id);
-    ui.弹出提示(`💡 [${target ? target.label : '算子'}] 正在端侧规划构建中，敬请期待...`, 'info');
-  }
+  ui.navigateToTool(id as any);
 };
-
-const openQuotaModal = () => {
-  ui.refreshQuota();
-  ui.showQuotaModal = true;
-};
-
-onMounted(() => {
-  ui.refreshQuota();
-});
 </script>
 
 <template>
@@ -154,79 +127,6 @@ onMounted(() => {
         </div>
       </div>
 
-      <template v-if="!ui.侧边栏收起">
-        <div class="pt-3 pb-1 px-2 flex items-center justify-between">
-          <span class="text-[10px] font-mono font-bold text-[#5b696b] uppercase tracking-wider">本地算力扩展</span>
-          <span class="text-[9px] font-mono text-[#02c3b4]/70 bg-[#02c3b4]/10 px-1.5 py-0.2 rounded">3 规划</span>
-        </div>
-        <div
-          v-for="item in extensionOperators"
-          :key="item.id"
-          @click="switchView(item.id)"
-          class="flex items-center justify-between px-3 py-1.5 rounded-2xl cursor-pointer transition-all border border-transparent text-[#6e7d80] hover:bg-white/[0.03] hover:text-[#c4d4d6] hover:border-white/[0.04] font-medium select-none group"
-        >
-          <div class="flex items-center gap-2.5">
-            <component :is="item.icon" :size="15" class="text-[#526063] group-hover:text-[#8b999b] stroke-[2]" />
-            <span class="text-[12px] tracking-wide">{{ item.label }}</span>
-          </div>
-          <span class="text-[9px] font-mono text-[#435154] group-hover:text-[#02c3b4] transition-colors">规划</span>
-        </div>
-      </template>
-    </div>
-
-    <!-- 底部：Tokens 胶囊 -->
-    <div class="px-2 pt-2 border-t border-white/[0.06] space-y-2 pointer-events-auto shrink-0 overflow-hidden" style="-webkit-app-region: no-drag;">
-      <div
-        @click="openQuotaModal"
-        class="relative rounded-2xl p-2.5 bg-gradient-to-r from-white/[0.04] to-white/[0.02] hover:from-[#02c3b4]/10 hover:to-[#02c3b4]/5 border border-white/10 hover:border-[#02c3b4]/40 cursor-pointer transition-all shadow-md group"
-      >
-        <div v-if="!ui.侧边栏收起" class="space-y-1.5">
-          <div class="flex items-center justify-between text-[11px] font-mono">
-            <span class="flex items-center gap-1 text-[#02c3b4] font-bold">
-              <Flame :size="12" class="fill-[#02c3b4] text-[#02c3b4]" />
-              <span>Tokens</span>
-            </span>
-            <span class="text-white font-bold">{{ ui.quota.remaining_points }} <span class="text-[#5b696b] font-normal">/ {{ ui.quota.daily_limit }}</span></span>
-          </div>
-          <div class="w-full h-1 bg-white/10 rounded-full overflow-hidden">
-            <div
-              class="h-full bg-gradient-to-r from-[#02c3b4] to-[#ffb74d] rounded-full transition-all duration-300"
-              :style="{ width: `${Math.min(100, Math.max(5, (ui.quota.remaining_points / (ui.quota.daily_limit || 1)) * 100))}%` }"
-            />
-          </div>
-          <div class="flex items-center justify-between text-[9.5px] font-mono text-[#5b696b]">
-            <span>每日重置</span>
-            <span class="text-[#ffb74d]">已用 {{ ui.quota.used_today }} Tokens</span>
-          </div>
-        </div>
-        <div v-else class="flex flex-col items-center justify-center py-1 text-[#02c3b4]">
-          <Flame :size="16" class="fill-[#02c3b4]" />
-          <span class="text-[9px] font-mono font-bold mt-0.5 text-white">{{ ui.quota.remaining_points }}</span>
-          <div class="absolute left-14 bg-black/90 text-white font-bold text-xs px-2.5 py-1 rounded-lg border border-white/15 whitespace-nowrap opacity-0 pointer-events-none group-hover:opacity-100 transition-opacity duration-150 shadow-xl z-50">
-            可用: {{ ui.quota.remaining_points }} Tokens (已用 {{ ui.quota.used_today }})
-          </div>
-        </div>
-      </div>
-
-      <div
-        @click="openQuotaModal"
-        class="relative flex items-center rounded-xl cursor-pointer transition-all border border-transparent text-[#8b999b] hover:text-white hover:bg-white/[0.04] p-1.5"
-        :class="ui.侧边栏收起 ? 'justify-center' : 'gap-2.5'"
-        title="点击查看 Tokens 与账户"
-      >
-        <div class="w-7 h-7 rounded-full bg-gradient-to-tr from-[#ffb74d] to-[#02c3b4] p-[1.5px] shrink-0">
-          <div class="w-full h-full rounded-full bg-[#182022] flex items-center justify-center text-white">
-            <User :size="13" class="stroke-[2.5]" />
-          </div>
-        </div>
-        <div v-if="!ui.侧边栏收起" class="flex flex-col min-w-0 flex-1">
-          <div class="flex items-center justify-between">
-            <span class="text-xs font-bold text-white truncate">紫电探索者</span>
-            <span class="text-[9px] font-mono font-bold bg-[#02c3b4]/15 text-[#02c3b4] px-1 py-0.2 rounded">在线</span>
-          </div>
-          <span class="text-[10px] font-mono text-[#8b999b] leading-tight">每日 600 Tokens</span>
-        </div>
-      </div>
     </div>
   </aside>
 </template>

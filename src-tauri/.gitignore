@@ -9,3 +9,7 @@
 # 打包内建的跨机二进制（pdfium / onnxruntime CPU 底座 / ffmpeg shared），
 # 由 scripts/prepare_bins.ps1 幂等生成，体积上百 MB，严禁提交
 resources/bin/
+
+# 微软官方 VC++ CRT 核心 DLL（vcruntime140 / vcruntime140_1 / msvcp140 / msvcp140_1），
+# NSIS 内建到 $INSTDIR\ 根，避免干净系统弹 MSVCP140.dll 缺失框
+resources/crt/

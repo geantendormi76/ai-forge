@@ -24,6 +24,7 @@
     "core:window:allow-show",
     "core:window:allow-is-always-on-top",
     "opener:default",
+    "opener:allow-open-path",
     "dialog:default",
     "updater:default",
     "process:default"

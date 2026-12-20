@@ -370,14 +370,6 @@ onUnmounted(() => {
             </strong>
           </div>
 
-          <!-- 🌟 本次消耗 Tokens -->
-          <div class="flex justify-between items-center text-slate-500">
-            <span class="font-medium">本次消耗</span>
-            <strong class="font-mono text-[#02c3b4] font-black text-[12.5px]">
-              -{{ workflow.successInfo.value.tokensConsumed || 2 }} Tokens
-            </strong>
-          </div>
-
           <div class="flex justify-between items-center text-slate-500 gap-2 pt-0.5 border-t border-slate-200/60">
             <span class="shrink-0 font-medium">保存路径</span>
             <span class="font-mono text-slate-800 truncate text-[11px] font-semibold max-w-[190px]" :title="workflow.successInfo.value.outputDir">

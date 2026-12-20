@@ -9,6 +9,9 @@ bin/
 # Tauri 打包内建的跨机二进制（由 scripts/prepare_bins.ps1 落盘，严禁进 Git）
 src-tauri/resources/bin/
 
+# 微软官方 VC++ CRT 核心 DLL（同上，由 prepare_bins.ps1 从本机 VS 2022 Redist 复制）
+src-tauri/resources/crt/
+
 # Python 专属沙箱与字节码 (防污染)
 **/.venv/
 **/__pycache__/

@@ -33,7 +33,6 @@ export interface BatchSuccessPayload {
   lastOutputPath?: string;
   elapsedMs?: number;
   elapsedFormatted?: string;
-  tokensConsumed?: number;
 }
 
 export interface ToolWorkflowConfig {
@@ -342,7 +341,6 @@ export function useToolWorkflow<TResult = any>(config?: ToolWorkflowConfig) {
     options: {
       targetFormat?: string;
       statusPrefix?: string;
-      tokensPerItem?: number;
     } = {}
   ) => {
     if (queue.value.length === 0) {
@@ -355,7 +353,6 @@ export function useToolWorkflow<TResult = any>(config?: ToolWorkflowConfig) {
     isSuccessModalOpen.value = false;
     errorMessage.value = '';
     latestResults.value = [];
-    const beforeUsed = ui.quota.used_today;
     const total = queue.value.length;
     const t0 = performance.now();
     let lastOutput = '';
@@ -389,7 +386,6 @@ export function useToolWorkflow<TResult = any>(config?: ToolWorkflowConfig) {
       }
     }
 
-    await ui.refreshQuota();
     if (isCancelled.value) return;
 
     const totalElapsed = Math.round(performance.now() - t0);
@@ -418,7 +414,6 @@ export function useToolWorkflow<TResult = any>(config?: ToolWorkflowConfig) {
 
     const elapsedFormatted =
       totalElapsed < 1000 ? `${totalElapsed} ms` : `${(totalElapsed / 1000).toFixed(2)} 秒`;
-    const deltaTokens = Math.max(0, ui.quota.used_today - beforeUsed);
 
     successInfo.value = {
       title: summaryTitle,
@@ -429,7 +424,6 @@ export function useToolWorkflow<TResult = any>(config?: ToolWorkflowConfig) {
       lastOutputPath: lastOutput,
       elapsedMs: totalElapsed,
       elapsedFormatted,
-      tokensConsumed: deltaTokens > 0 ? deltaTokens : (options.tokensPerItem ? options.tokensPerItem * successCount : 2),
     };
     isSuccessModalOpen.value = true;
   };

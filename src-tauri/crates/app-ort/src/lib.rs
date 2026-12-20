@@ -14,10 +14,12 @@
 pub use core_onnx_infer::*;
 
 mod compat;
+pub mod i64_infer;
 mod hardware;
 
 pub use compat::{for_control_flow_config, OrtInferExt};
 pub use hardware::{detect_best_session_config, open_session_auto, CudaProbe, probe_cuda};
+pub use i64_infer::OrtI64Infer;
 
 #[cfg(test)]
 mod tests {

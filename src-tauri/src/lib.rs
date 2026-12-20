@@ -1,7 +1,7 @@
 pub mod logging;
 
 use core_models_download::{DependencyItem, DependencyProgressPayload, ModelManager};
-use core_security::{gatekeeper::{Gatekeeper, QuotaStatus}, PortableEngine};
+use core_security::{gatekeeper::Gatekeeper, PortableEngine};
 use format_converter::{service::FormatConvertService, FormatConvertResult, FormatConvertTask};
 use pdf_parse::service::{PdfParseResult, PdfParseService};
 use shared_contracts::VramTokenGuard;
@@ -268,11 +268,6 @@ fn cancel_dependency_downloads(state: State<'_, AppState>) -> Result<bool, Strin
 }
 
 #[tauri::command]
-async fn get_quota_status() -> Result<QuotaStatus, String> {
-    Gatekeeper::get_quota_status().await
-}
-
-#[tauri::command]
 async fn run_upscale_48k(
     mut task: UpscaleTask,
     window: tauri::Window,
@@ -285,7 +280,6 @@ async fn run_upscale_48k(
             task.model_path = Some(candidate.to_string_lossy().to_string());
         }
     }
-    Gatekeeper::check_permission_tokens("upscale-48k", 10).await?;
     let window_clone = window.clone();
     let progress_cb = move |current: usize, total: usize, msg: &str| {
         let _ = window_clone.emit("upscale-progress", serde_json::json!({ "current": current, "total": total, "message": msg }));
@@ -299,7 +293,6 @@ async fn parse_pdf(
     window: tauri::Window,
     state: State<'_, AppState>,
 ) -> Result<PdfParseResult, String> {
-    Gatekeeper::check_permission_tokens("pdf-parse", 2).await?;
     let window_clone = window.clone();
     let progress_cb = move |current: usize, total: usize, msg: &str| {
         let _ = window_clone.emit("pdf-parse-progress", serde_json::json!({ "current": current, "total": total, "message": msg }));
@@ -420,7 +413,6 @@ pub fn run() {
         .manage(app_state)
         .invoke_handler(tauri::generate_handler![
             is_portable,
-            get_quota_status,
             get_log_dir_path,
             open_log_dir,
             get_diagnostic_report,

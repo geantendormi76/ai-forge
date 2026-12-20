@@ -10,6 +10,13 @@
     - onnxruntime.dll                   （推理运行时 CPU 底座）
     - onnxruntime_providers_shared.dll  （EP 插件加载底座）
     - ffmpeg.exe / ffprobe.exe + bin\*.dll（BtbN GPL shared 构建，约 100 MB）
+
+  另外把微软官方 VC++ CRT 的 4 个核心 DLL（vcruntime140 / vcruntime140_1 / msvcp140 / msvcp140_1）
+  同时落到 src-tauri/resources/crt\ 与 src-tauri/resources/bin\。前者在 NSIS 内建到 $INSTDIR\（主程序
+  ai-forge.exe 同级，Windows 优先加载 exe 同目录 DLL），后者内建到 $INSTDIR\bin\（ai-forge-translate-worker.exe
+  与 onnxruntime.dll 同级）。这样干净的 Win10/11 无需管理员 UAC 装 VC++ 运行库，也彻底杜绝
+  MSVCP140.dll / VCRUNTIME140_1.dll 缺失弹窗。
+
   明确排除 onnxruntime_providers_cuda.dll（约 474 MB）：它属于「可选 GPU 加速包」，
   不进基础安装包；用户侧可落到 %LOCALAPPDATA%\紫电AI\Data\bin\ 由寻址链兜底。
 
@@ -27,7 +34,10 @@
   跳过 ai-forge-translate-worker.exe 的 cargo 编译（默认构建并落盘到 OutDir）。
 
 .NOTES
-  退出码：0 = 六个必备文件全部就位；1 = 任一环节缺资产/网络失败（绝不静默兜底）。
+  环境变量 AI_FORGE_VC_CRT_DIR：覆盖 CRT 源目录（指向 x64\Microsoft.VC143.CRT）；未设置时自动扫描
+  本机 VS 2022 各版本的 VC\Redist\MSVC\*\x64\Microsoft.VC143.CRT 并取版本号最新的一个。
+
+  退出码：0 = bin 六个必备文件 + crt 四个 CRT DLL 全部就位；1 = 任一环节缺资产/网络失败（绝不静默兜底）。
 #>
 
 [CmdletBinding()]
@@ -46,6 +56,14 @@ $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if (-not $OutDir) { $OutDir = Join-Path $RepoRoot 'src-tauri\resources\bin' }
 $CacheDir = Join-Path $env:TEMP 'ai-forge-cache'
 
+# crt 与 bin 必须是同级兄弟目录：tauri.conf.json 把 resources/bin/* 映到 bin/、resources/crt/* 映到根目录。
+# 父目录名不是 resources 说明 -OutDir 用法有误，显式阻断而不是猜一个落点。
+$ResourcesRoot = Split-Path -Parent $OutDir
+if ((Split-Path -Leaf $ResourcesRoot) -ne 'resources') {
+    throw "-OutDir 必须落在 src-tauri\resources\* 布局下（父目录名须为 resources），当前父目录: $ResourcesRoot"
+}
+$CrtOutDir = Join-Path $ResourcesRoot 'crt'
+
 $PdfiumUrl = 'https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-win-x64.tgz'
 $OrtRepo = 'microsoft/onnxruntime'
 $OrtMinMajor = 1
@@ -61,6 +79,22 @@ $RequiredFiles = @(
     'ai-forge-translate-worker.exe'
 )
 $OrtRequired = @('onnxruntime.dll', 'onnxruntime_providers_shared.dll')
+
+# 微软官方 VC++ CRT 核心四件套：干净系统缺的就是这几个，缺一个就弹框
+$CrtRequired = @(
+    'vcruntime140.dll',
+    'vcruntime140_1.dll',
+    'msvcp140.dll',
+    'msvcp140_1.dll'
+)
+
+# VS 2022 各 SKU 的 MSVC 可再发行根目录（只读扫描，不修改安装目录）
+$VcRedistRoots = @(
+    'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Redist\MSVC',
+    'C:\Program Files (x86)\Microsoft Visual Studio\2022\Community\VC\Redist\MSVC',
+    'C:\Program Files (x86)\Microsoft Visual Studio\2022\Professional\VC\Redist\MSVC',
+    'C:\Program Files (x86)\Microsoft Visual Studio\2022\Enterprise\VC\Redist\MSVC'
+)
 
 # ---------------------------------------------------------------- 工具函数
 function Write-Step { param([string]$Text) Write-Host "==> $Text" -ForegroundColor Cyan }
@@ -190,6 +224,38 @@ function Find-FileRecursive {
     )
     Get-ChildItem -LiteralPath $Root -Recurse -File -Filter $Name -ErrorAction SilentlyContinue |
         Select-Object -First 1
+}
+
+function Find-VcCrtDir {
+    <#
+      定位本机官方可再发行 CRT 目录：优先 AI_FORGE_VC_CRT_DIR，否则扫描 VS 2022 各 SKU 的
+      VC\Redist\MSVC\<版本>\x64\Microsoft.VC143.CRT，取版本号最大的那个。
+      版本号目录里混杂 v143 这类非版本名，解析失败按 0.0 处理（不参与竞争最新）。
+      找不到返回 $null，由调用方决定报错文案——本函数不做静默兜底。
+    #>
+    param([string]$EnvOverride)
+
+    if ($EnvOverride) {
+        if (-not (Test-Path -LiteralPath $EnvOverride)) {
+            throw "AI_FORGE_VC_CRT_DIR 指向的目录不存在: $EnvOverride"
+        }
+        return (Resolve-Path -LiteralPath $EnvOverride).Path
+    }
+
+    $candidates = @()
+    foreach ($root in $VcRedistRoots) {
+        if (-not (Test-Path -LiteralPath $root)) { continue }
+        foreach ($verDir in (Get-ChildItem -LiteralPath $root -Directory)) {
+            $crt = Join-Path $verDir.FullName 'x64\Microsoft.VC143.CRT'
+            if (-not (Test-Path -LiteralPath $crt)) { continue }
+            $v = [version]'0.0'
+            [void][version]::TryParse($verDir.Name, [ref]$v)
+            $candidates += [pscustomobject]@{ Path = (Resolve-Path -LiteralPath $crt).Path; SortKey = $v }
+        }
+    }
+
+    if ($candidates.Count -eq 0) { return $null }
+    return ($candidates | Sort-Object SortKey -Descending | Select-Object -First 1).Path
 }
 
 function Get-OrtFromOfficialRelease {
@@ -423,15 +489,45 @@ try {
     $workerSrc = Join-Path $RepoRoot 'src-tauri\target\release\ai-forge-translate-worker.exe'
     Copy-IfChanged -Source $workerSrc -Destination (Join-Path $OutDir 'ai-forge-translate-worker.exe') -Required | Out-Null
 
-    # --------------------------------------------------------- 5. 强校验
+    # ---------------------------- 5. 微软官方 VC++ CRT 核心四件套（堵死 DLL 缺失弹窗）
+    Write-Step '准备微软官方 VC++ CRT 核心 DLL（免管理员 UAC 装运行库）'
+    $crtSrc = Find-VcCrtDir -EnvOverride $env:AI_FORGE_VC_CRT_DIR
+    if (-not $crtSrc) {
+        throw "未能定位本机 VS 2022 官方可再发行 CRT 目录（x64\Microsoft.VC143.CRT）。已扫描: $($VcRedistRoots -join '; ')。请设置 `$env:AI_FORGE_VC_CRT_DIR 指向该目录后重跑本脚本。"
+    }
+
+    $crtAbsent = @()
+    foreach ($name in $CrtRequired) {
+        if (-not (Test-Path -LiteralPath (Join-Path $crtSrc $name))) { $crtAbsent += $name }
+    }
+    if ($crtAbsent.Count -gt 0) {
+        throw "$crtSrc 缺少 CRT 核心 DLL: $($crtAbsent -join ', ')"
+    }
+
+    Write-Ok "命中 CRT 目录: $crtSrc"
+    New-Item -ItemType Directory -Path $CrtOutDir -Force | Out-Null
+    foreach ($name in $CrtRequired) {
+        $src = Join-Path $crtSrc $name
+        # 两处都要：crt\ -> $INSTDIR\（主程序同级）；bin\ -> $INSTDIR\bin\（Worker 与 onnxruntime 同级）
+        Copy-IfChanged -Source $src -Destination (Join-Path $CrtOutDir $name) -Required | Out-Null
+        Copy-IfChanged -Source $src -Destination (Join-Path $OutDir $name) -Required | Out-Null
+    }
+
+    # --------------------------------------------------------- 6. 强校验
     Write-Step '强校验落盘结果'
     $missing = @()
-    foreach ($name in $RequiredFiles) {
-        $path = Join-Path $OutDir $name
-        if (-not (Test-Path -LiteralPath $path)) { $missing += $name; continue }
-        $info = Get-Item -LiteralPath $path
-        if ($info.Length -le 0) { $missing += "$name(空文件)"; continue }
-        Write-Host ('  {0,-34} {1,12}  {2}' -f $info.Name, (Get-SizeText $info.Length), $info.FullName)
+    $verifyTargets = @(
+        @{ Dir = $OutDir;    Names = ($RequiredFiles + $CrtRequired) },
+        @{ Dir = $CrtOutDir; Names = $CrtRequired }
+    )
+    foreach ($target in $verifyTargets) {
+        foreach ($name in $target.Names) {
+            $path = Join-Path $target.Dir $name
+            if (-not (Test-Path -LiteralPath $path)) { $missing += "$(Split-Path $target.Dir -Leaf)\$name"; continue }
+            $info = Get-Item -LiteralPath $path
+            if ($info.Length -le 0) { $missing += "$(Split-Path $target.Dir -Leaf)\$name(空文件)"; continue }
+            Write-Host ('  {0,-34} {1,12}  {2}' -f $info.Name, (Get-SizeText $info.Length), $info.FullName)
+        }
     }
 
     if ($missing.Count -gt 0) {
@@ -439,10 +535,11 @@ try {
     }
 
     $files = @(Get-ChildItem -LiteralPath $OutDir -Recurse -File)
-    $total = ($files | Measure-Object -Property Length -Sum).Sum
+    $crtFiles = @(Get-ChildItem -LiteralPath $CrtOutDir -Recurse -File)
+    $total = ($files + $crtFiles | Measure-Object -Property Length -Sum).Sum
     Write-Host ''
-    Write-Host ('  合计 {0} 个文件, 总体积 {1}' -f $files.Count, (Get-SizeText $total)) -ForegroundColor Green
-    Write-Ok "prepare_bins 完成 -> $OutDir"
+    Write-Host ('  合计 {0} 个文件 (bin {1} + crt {2}), 总体积 {3}' -f ($files.Count + $crtFiles.Count), $files.Count, $crtFiles.Count, (Get-SizeText $total)) -ForegroundColor Green
+    Write-Ok "prepare_bins 完成 -> $OutDir / $CrtOutDir"
     exit 0
 }
 catch {

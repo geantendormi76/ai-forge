@@ -18,5 +18,9 @@ directml = ["core-onnx-infer/directml"]
 # `core-onnx-infer` 的家在 `vne-sdk`（100% 只读）。该仓库已推送且与 origin/main 一致，
 # 因此走 git 依赖而非相对路径。
 core-onnx-infer = { git = "https://github.com/geantendormi76/vne-sdk.git", branch = "main", default-features = false }
+# 与 `core-onnx-infer` 内部同一份 `ort`（=2.0.0-rc.15，load-dynamic 动态库口径）：
+# `OrtI64Infer` 需要直接持有 `Session` 并原生 `try_extract_tensor::<i64>()`。
+# 版本与特性必须与 vne-sdk 侧声明完全一致，否则 cargo 会分裂出两份 ort 实例。
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "std", "tracing", "api-20"] }
 ndarray = "0.15"
 tracing = "0.1"
