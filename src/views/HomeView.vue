@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue';
+import { ref, computed, onMounted } from 'vue';
 import { useUIStore } from '../store/uiStore';
 import { openUrl } from '@tauri-apps/plugin-opener';
+import { getGpuRuntimeStatus, type GpuRuntimeStatus } from '../bindings';
 import Aurora from '../components/effects/Aurora.vue';
 import DotField from '../components/effects/DotField.vue';
 import GradientText from '../components/effects/GradientText.vue';
@@ -21,12 +22,71 @@ import {
   Globe,
   Languages,
   MessageSquareHeart,
-  Terminal
+  Terminal,
+  Zap
 } from 'lucide-vue-next';
 
 const ui = useUIStore();
 const showFeedbackModal = ref(false);
 const showLogModal = ref(false);
+
+// 🛡️ GPU 硬件状态胶囊：真·驱动/算力/加速包三重实测判定（get_gpu_runtime_status）。
+const gpuStatus = ref<GpuRuntimeStatus | null>(null);
+
+const capsuleLabel = computed(() => {
+  const state = gpuStatus.value?.hardware.state;
+  switch (state) {
+    case 'no_nvidia':
+      return 'CPU 模式';
+    case 'driver_too_old':
+      return '驱动版本偏低（CPU）';
+    case 'cuda_pack_missing':
+      return '检测到 N 卡 · 开启 GPU 加速';
+    case 'cuda_ready':
+      return '⚡ CUDA 加速已就绪';
+    default:
+      return '';
+  }
+});
+
+const capsuleClass = computed(() => {
+  const state = gpuStatus.value?.hardware.state;
+  switch (state) {
+    case 'no_nvidia':
+      return 'h-9 sm:h-10 px-3.5 sm:px-4 rounded-xl sm:rounded-2xl bg-white/[0.03] border border-white/10 text-[#8b999b] font-bold text-xs tracking-wide transition-all duration-200 flex items-center gap-1.5 shrink-0 cursor-default shadow-md';
+    case 'driver_too_old':
+      return 'h-9 sm:h-10 px-3.5 sm:px-4 rounded-xl sm:rounded-2xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 hover:border-amber-500/60 text-amber-300 hover:text-white font-bold text-xs tracking-wide transition-all duration-200 active:scale-95 flex items-center gap-1.5 shrink-0 cursor-pointer shadow-md';
+    case 'cuda_pack_missing':
+      return 'h-9 sm:h-10 px-3.5 sm:px-4 rounded-xl sm:rounded-2xl bg-[#02c3b4]/15 hover:bg-[#02c3b4]/25 border border-[#02c3b4]/50 hover:border-[#02c3b4]/80 text-[#02c3b4] hover:text-white font-bold text-xs tracking-wide transition-all duration-200 active:scale-95 flex items-center gap-1.5 shrink-0 cursor-pointer shadow-[0_0_16px_rgba(2,195,180,0.2)] hover:scale-[1.02]';
+    case 'cuda_ready':
+      return 'h-9 sm:h-10 px-3.5 sm:px-4 rounded-xl sm:rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 font-bold text-xs tracking-wide transition-all duration-200 flex items-center gap-1.5 shrink-0 cursor-default shadow-md';
+    default:
+      return 'h-9 sm:h-10 px-3.5 sm:px-4 rounded-xl sm:rounded-2xl bg-white/[0.03] border border-white/10 text-[#8b999b] font-bold text-xs tracking-wide flex items-center gap-1.5 shrink-0';
+  }
+});
+
+const handleGpuCapsuleClick = () => {
+  const status = gpuStatus.value;
+  if (!status) return;
+  switch (status.hardware.state) {
+    case 'driver_too_old':
+      ui.弹出提示(`🚨 ${status.hardware.reason}；请升级 NVIDIA 驱动至 ${status.min_driver_note} 或更新`, 'info');
+      break;
+    case 'cuda_pack_missing':
+      ui.openDependencyModal('cuda-pack', [status.pack]);
+      break;
+    default:
+      break;
+  }
+};
+
+onMounted(async () => {
+  try {
+    gpuStatus.value = await getGpuRuntimeStatus();
+  } catch (e) {
+    console.warn('⚠️ GPU 硬件状态探测异常（胶囊隐藏）:', e);
+  }
+});
 
 // 1. 全库工具注册表 (离线高精翻译排头位)
 interface ToolItem {
@@ -229,6 +289,16 @@ const openOfficialWebsite = async () => {
               >
                 <Terminal :size="14" class="stroke-[2.2]" />
                 <span>日志反馈</span>
+              </button>
+              <button
+                v-if="gpuStatus && capsuleLabel"
+                type="button"
+                @click="handleGpuCapsuleClick"
+                :class="capsuleClass"
+                :title="gpuStatus.hardware.state === 'driver_too_old' ? gpuStatus.hardware.reason : '本机 GPU 硬件实测状态'"
+              >
+                <Zap :size="14" class="stroke-[2.2]" />
+                <span>{{ capsuleLabel }}</span>
               </button>
             </div>
           </div>

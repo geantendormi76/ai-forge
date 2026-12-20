@@ -9,6 +9,8 @@ import {
   checkToolDependencies,
   downloadToolDependencies,
   cancelDependencyDownloads,
+  getGpuRuntimeStatus,
+  downloadCudaPack,
 } from "./dependencies";
 
 export * from "./tools/format-converter";
@@ -59,4 +61,6 @@ export const commands = {
   checkToolDependencies,
   downloadToolDependencies,
   cancelDependencyDownloads,
+  getGpuRuntimeStatus,
+  downloadCudaPack,
 };

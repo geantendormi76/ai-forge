@@ -4,11 +4,13 @@ import { useUIStore } from '../../store/uiStore';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import {
   downloadToolDependencies,
+  downloadCudaPack,
   cancelDependencyDownloads,
   type DependencyItem,
   type DependencyProgressPayload,
 } from '../../bindings';
-import { Download, Loader2 } from 'lucide-vue-next';
+import { relaunch } from '@tauri-apps/plugin-process';
+import { Download, Loader2, RotateCcw } from 'lucide-vue-next';
 
 const ui = useUIStore();
 const isDownloading = ref(false);
@@ -19,7 +21,14 @@ let unlistenProgress: UnlistenFn | null = null;
 const modalTitle = computed(() => '需要模型依赖');
 
 // 2. 统一各工具极简说明文案（100% 统一工具命名）
+const isCudaPackMode = computed(() => ui.dependencyTargetTool === 'cuda-pack');
+const cudaPackDone = ref(false);
 const modalDesc = computed(() => {
+  if (isCudaPackMode.value) {
+    const pack = ui.dependencyItems[0];
+    const size = pack ? pack.size_formatted : '';
+    return `检测到本机 NVIDIA 显卡。下载 CUDA 加速引擎包（${size}）并解压到 Data\bin 后，重启即可启用 GPU 加速推理（需 NVIDIA 驱动 ≥ 576.02）。`;
+  }
   switch (ui.dependencyTargetTool) {
     case 'asr':
     case 'video-subtitle':
@@ -60,6 +69,7 @@ const getItemStatusText = (item: DependencyItem) => {
   const prog = progressMap.value[item.id];
   if (!prog) return '等待下载';
   if (prog.phase === 'verifying') return '正在校验...';
+  if (prog.phase === 'extracting') return '正在解压加速引擎...';
   if (prog.phase === 'complete') return '已就绪';
   return `下载中 ${prog.percent}%`;
 };
@@ -77,8 +87,17 @@ const handleStartDownload = async () => {
   if (isDownloading.value || !ui.dependencyTargetTool) return;
   isDownloading.value = true;
   try {
-    const success = await downloadToolDependencies(ui.dependencyTargetTool);
+    const success = isCudaPackMode.value
+      ? await downloadCudaPack()
+      : await downloadToolDependencies(ui.dependencyTargetTool);
     if (success) {
+      if (isCudaPackMode.value) {
+        // 加速包必须重启进程才能被 ORT 运行时加载：不自动进工具页，只给重启入口。
+        cudaPackDone.value = true;
+        isDownloading.value = false;
+        ui.弹出提示('🎉 CUDA 加速引擎已就位，重启后生效！', 'success');
+        return;
+      }
       ui.弹出提示('🎉 依赖模型已全部就绪！', 'success');
       isDownloading.value = false;
       const targetTool = ui.dependencyTargetTool;
@@ -93,6 +112,14 @@ const handleStartDownload = async () => {
   } catch (err: any) {
     isDownloading.value = false;
     ui.弹出提示(`🚨 依赖下载异常: ${err}`, 'error');
+  }
+};
+
+const handleRelaunch = async () => {
+  try {
+    await relaunch();
+  } catch (err: any) {
+    ui.弹出提示(`🚨 重启失败: ${err}`, 'error');
   }
 };
 
@@ -193,7 +220,24 @@ onUnmounted(() => {
       </div>
 
       <!-- 操作按钮组 -->
-      <div class="w-full grid grid-cols-2 gap-3 pt-1">
+      <div v-if="cudaPackDone" class="w-full space-y-2.5 pt-1">
+        <button
+          type="button"
+          @click="handleRelaunch"
+          class="w-full py-3 px-4 rounded-2xl bg-[#02c3b4] hover:bg-[#02b0a3] text-[#062a27] font-bold text-xs transition-all active:scale-95 cursor-pointer flex items-center justify-center gap-1.5 shadow-md"
+        >
+          <RotateCcw :size="14" class="stroke-[2.5]" />
+          <span>立即重启生效</span>
+        </button>
+        <button
+          type="button"
+          @click="ui.closeDependencyModal()"
+          class="w-full py-2.5 px-4 rounded-2xl bg-[#f4f4f5] hover:bg-[#e4e4e7] text-slate-600 font-bold text-xs transition-all active:scale-95 cursor-pointer"
+        >
+          稍后手动重启
+        </button>
+      </div>
+      <div v-else class="w-full grid grid-cols-2 gap-3 pt-1">
         <button
           type="button"
           @click="handleCancel"
@@ -208,7 +252,7 @@ onUnmounted(() => {
           class="py-3 px-4 rounded-2xl bg-[#18181b] hover:bg-[#27272a] disabled:bg-slate-700 text-white font-bold text-xs transition-all active:scale-95 cursor-pointer flex items-center justify-center gap-1.5 shadow-md"
         >
           <Loader2 v-if="isDownloading" :size="14" class="animate-spin" />
-          <span>{{ isDownloading ? `正在下载 (${overallPercent}%)...` : '立即下载' }}</span>
+          <span>{{ isDownloading ? `正在下载 (${overallPercent}%)...` : (isCudaPackMode ? '下载并安装加速包' : '立即下载') }}</span>
         </button>
       </div>
     </div>

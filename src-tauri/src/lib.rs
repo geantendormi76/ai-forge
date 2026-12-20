@@ -1,6 +1,8 @@
 pub mod logging;
 
-use core_models_download::{DependencyItem, DependencyProgressPayload, ModelManager};
+use core_models_download::{
+    get_cuda_pack_item, DependencyItem, DependencyProgressPayload, ModelManager,
+};
 use core_security::{gatekeeper::Gatekeeper, PortableEngine};
 use format_converter::{service::FormatConvertService, FormatConvertResult, FormatConvertTask};
 use pdf_parse::service::{PdfParseResult, PdfParseService};
@@ -272,6 +274,86 @@ fn cancel_dependency_downloads(state: State<'_, AppState>) -> Result<bool, Strin
     Ok(true)
 }
 
+/// GPU 运行状态胶囊载荷：真·硬件判定 + 加速包规格（体积/驱动要求如实展示）。
+#[derive(serde::Serialize)]
+pub struct GpuRuntimeStatus {
+    pub hardware: app_ort::GpuHardwareState,
+    pub pack: DependencyItem,
+    /// 驱动最低版本提示（CUDA 12.9 → Windows 驱动 ≥ 576.02，NVIDIA 官方口径）。
+    pub min_driver_note: &'static str,
+}
+
+/// 加速包解压目标目录（应用统一决定，不写死盘符）：
+/// 便携 `./Data/bin` → `%LOCALAPPDATA%\紫电AI\Data\bin` → 兜底工作目录 `bin`。
+fn resolve_app_bin_dir() -> PathBuf {
+    if let Some(portable_bin) = PortableEngine::resolve_data_path("bin") {
+        let _ = std::fs::create_dir_all(&portable_bin);
+        return portable_bin;
+    }
+    if let Ok(local_appdata) = std::env::var("LOCALAPPDATA") {
+        let bin_dir = PathBuf::from(&local_appdata)
+            .join("紫电AI")
+            .join("Data")
+            .join("bin");
+        let _ = std::fs::create_dir_all(&bin_dir);
+        return bin_dir;
+    }
+    let fallback = PathBuf::from("bin");
+    let _ = std::fs::create_dir_all(&fallback);
+    fallback
+}
+
+/// 硬件状态胶囊数据源：驱动/算力/加速包三重实测判定（绝不只看文件存在）。
+#[tauri::command]
+fn get_gpu_runtime_status() -> Result<GpuRuntimeStatus, String> {
+    let hardware = app_ort::probe_gpu_hardware();
+    let mut pack = get_cuda_pack_item();
+    // is_ready 语义 = 加速包已就绪：与探测结论 CudaReady 同口径（DLL 实测命中）。
+    pack.is_ready = matches!(hardware, app_ort::GpuHardwareState::CudaReady { .. });
+    Ok(GpuRuntimeStatus {
+        hardware,
+        pack,
+        min_driver_note: "≥ 576.02",
+    })
+}
+
+/// 下载 cuda12-ort-pack.zip 并解压进 Data\bin（复用依赖下载进度事件）。
+#[tauri::command]
+async fn download_cuda_pack(
+    window: tauri::Window,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    let bin_dir = resolve_app_bin_dir();
+    let item = get_cuda_pack_item();
+    state.cancel_token.store(false, Ordering::SeqCst);
+
+    let window_clone = window.clone();
+    let item_id = item.id.clone();
+    let item_name = item.name.clone();
+    let progress_cb = move |downloaded: u64, total: u64, phase: &str| {
+        let percent = if total > 0 {
+            ((downloaded as f64 / total as f64) * 100.0).min(100.0) as u32
+        } else {
+            0
+        };
+        let payload = DependencyProgressPayload {
+            tool_id: "cuda-pack".to_string(),
+            item_id: item_id.clone(),
+            item_name: item_name.clone(),
+            downloaded_bytes: downloaded,
+            total_bytes: total,
+            percent,
+            phase: phase.to_string(),
+        };
+        let _ = window_clone.emit("dependency-download-progress", payload);
+    };
+
+    ModelManager::download_and_extract_zip_pack(&bin_dir, &item, state.cancel_token.clone(), progress_cb)
+        .await
+        .map_err(|e| format!("下载/解压 CUDA 加速包失败: {e}"))?;
+    Ok(true)
+}
+
 #[tauri::command]
 async fn run_upscale_48k(
     mut task: UpscaleTask,
@@ -433,6 +515,8 @@ pub fn run() {
             check_tool_dependencies,
             download_tool_dependencies,
             cancel_dependency_downloads,
+            get_gpu_runtime_status,
+            download_cuda_pack,
             install_app_update,
             run_translation,
             run_image_translation
