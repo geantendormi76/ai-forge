@@ -303,12 +303,7 @@ impl ModelManager {
             })
         })
         .await
-        .map_err(|err| {
-            ModelError::Io(std::io::Error::new(
-                std::io::ErrorKind::Other,
-                format!("解压任务异常: {err}"),
-            ))
-        })??;
+        .map_err(|err| ModelError::Io(std::io::Error::other(format!("解压任务异常: {err}"))))??;
 
         // 解压成功后删除临时 zip 包（绝不把数 GB 的压缩包留在磁盘上）。
         let _ = fs::remove_file(&zip_path).await;
@@ -386,77 +381,6 @@ pub fn get_cuda_pack_item() -> DependencyItem {
         download_urls: vec![url.to_string()],
         is_ready: false,
         unpack_to_bin: true,
-    }
-}
-
-#[cfg(test)]
-mod zip_extraction_tests {
-    use super::*;
-    use std::io::{Read, Write};
-
-    fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "ai_forge_zip_test_{}_{}", tag, std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    fn make_zip(path: &Path, entries: &[(&str, &[u8])]) {
-        let file = std::fs::File::create(path).unwrap();
-        let mut writer = zip::ZipWriter::new(file);
-        for (name, data) in entries {
-            writer.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
-            writer.write_all(data).unwrap();
-        }
-        writer.finish().unwrap();
-    }
-
-    fn read_file(path: &Path) -> Vec<u8> {
-        let mut buf = Vec::new();
-        std::fs::File::open(path).unwrap().read_to_end(&mut buf).unwrap();
-        buf
-    }
-
-    #[test]
-    fn extracts_normal_zip_into_target_dir() {
-        let root = temp_dir("normal");
-        let archive = root.join("pack.zip");
-        let target = root.join("bin");
-        make_zip(&archive, &[("onnxruntime.dll", b"ORT"), ("cuda12/cudart64_12.dll", b"CUDART")]);
-
-        let progress = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let cb = progress.clone();
-        extract_zip_safely(&archive, &target, &move |done, _total| {
-            cb.store(done, std::sync::atomic::Ordering::SeqCst);
-        })
-        .expect("正常 zip 解压失败");
-
-        assert_eq!(&read_file(&target.join("onnxruntime.dll")), b"ORT");
-        assert_eq!(&read_file(&target.join("cuda12/cudart64_12.dll")), b"CUDART");
-        assert!(progress.load(std::sync::atomic::Ordering::SeqCst) > 0, "进度必须被推送");
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    #[test]
-    fn blocks_zip_slip_entry() {
-        let root = temp_dir("zipslip");
-        let archive = root.join("evil.zip");
-        let target = root.join("bin");
-        make_zip(
-            &archive,
-            &[("../evil.txt", b"pwned"), ("ok.txt", b"safe")],
-        );
-
-        extract_zip_safely(&archive, &target, &|_, _| {}).expect("合法条目解压失败");
-
-        assert!(target.join("ok.txt").is_file(), "合法条目必须落地");
-        assert!(
-            !root.join("evil.txt").is_file(),
-            "Zip Slip：../evil.txt 绝不允许落到目标目录之外"
-        );
-        std::fs::remove_dir_all(&root).ok();
     }
 }
 
@@ -673,5 +597,76 @@ fn get_tool_manifest_specs(tool_id: &str) -> Vec<DependencyItem> {
         ],
         "format" | "format-converter" | "tool-format-convert" => vec![],
         _ => vec![],
+    }
+}
+
+#[cfg(test)]
+mod zip_extraction_tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "ai_forge_zip_test_{}_{}", tag, std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn make_zip(path: &Path, entries: &[(&str, &[u8])]) {
+        let file = std::fs::File::create(path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        for (name, data) in entries {
+            writer.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+            writer.write_all(data).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+
+    fn read_file(path: &Path) -> Vec<u8> {
+        let mut buf = Vec::new();
+        std::fs::File::open(path).unwrap().read_to_end(&mut buf).unwrap();
+        buf
+    }
+
+    #[test]
+    fn extracts_normal_zip_into_target_dir() {
+        let root = temp_dir("normal");
+        let archive = root.join("pack.zip");
+        let target = root.join("bin");
+        make_zip(&archive, &[("onnxruntime.dll", b"ORT"), ("cuda12/cudart64_12.dll", b"CUDART")]);
+
+        let progress = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let cb = progress.clone();
+        extract_zip_safely(&archive, &target, &move |done, _total| {
+            cb.store(done, std::sync::atomic::Ordering::SeqCst);
+        })
+        .expect("正常 zip 解压失败");
+
+        assert_eq!(&read_file(&target.join("onnxruntime.dll")), b"ORT");
+        assert_eq!(&read_file(&target.join("cuda12/cudart64_12.dll")), b"CUDART");
+        assert!(progress.load(std::sync::atomic::Ordering::SeqCst) > 0, "进度必须被推送");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn blocks_zip_slip_entry() {
+        let root = temp_dir("zipslip");
+        let archive = root.join("evil.zip");
+        let target = root.join("bin");
+        make_zip(
+            &archive,
+            &[("../evil.txt", b"pwned"), ("ok.txt", b"safe")],
+        );
+
+        extract_zip_safely(&archive, &target, &|_, _| {}).expect("合法条目解压失败");
+
+        assert!(target.join("ok.txt").is_file(), "合法条目必须落地");
+        assert!(
+            !root.join("evil.txt").is_file(),
+            "Zip Slip：../evil.txt 绝不允许落到目标目录之外"
+        );
+        std::fs::remove_dir_all(&root).ok();
     }
 }
