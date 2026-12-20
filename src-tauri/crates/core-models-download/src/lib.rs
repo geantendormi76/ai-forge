@@ -294,6 +294,20 @@ fn get_tool_manifest_specs(tool_id: &str) -> Vec<DependencyItem> {
                 ],
                 is_ready: false,
             },
+            // 源码实证：video-subtitle 两条流水线（软字幕直通/纯语音 ASR）都无条件
+            // 调度 run_translation_worker 生成双语译文，Hy-MT2 GGUF 是硬依赖。
+            DependencyItem {
+                id: "hy-mt2-1.8b-q4".to_string(),
+                name: "Hy-MT2 1.8B 双语字幕神经翻译模型 (Q4 GGUF)".to_string(),
+                relative_path: "service-translation/Hy-MT2-1.8B-Q4.gguf".to_string(),
+                size_bytes: 1133080736,
+                size_formatted: "1.08 GB".to_string(),
+                sha256: "d17d2b8d0b1abac7dd8b15dfc3a50998aa4be2735987341c49a5a0b4d3b5b2ee".to_string(),
+                download_urls: vec![
+                    "https://assets.geantendormi.top/models/service-translation/Hy-MT2-1.8B-Q4.gguf".to_string(),
+                ],
+                is_ready: false,
+            },
         ],
         "trans" | "translation" | "tool-translation" | "tool-trans" => vec![
             DependencyItem {
@@ -305,6 +319,44 @@ fn get_tool_manifest_specs(tool_id: &str) -> Vec<DependencyItem> {
                 sha256: "d17d2b8d0b1abac7dd8b15dfc3a50998aa4be2735987341c49a5a0b4d3b5b2ee".to_string(),
                 download_urls: vec![
                     "https://assets.geantendormi.top/models/service-translation/Hy-MT2-1.8B-Q4.gguf".to_string(),
+                ],
+                is_ready: false,
+            },
+            // 源码实证：TranslationTool::execute_image_ocr（图片翻译/剪贴板截图翻译）
+            // 依赖 service-ocr 的 PP-OCRv6 检测/识别模型与字符词表，缺一即报错。
+            DependencyItem {
+                id: "pp-ocrv6-det".to_string(),
+                name: "PP-OCRv6 图片文字检测模型".to_string(),
+                relative_path: "service-ocr/PP-OCRv6_small/pp-ocrv6_small_det.onnx".to_string(),
+                size_bytes: 9880512,
+                size_formatted: "9.4 MB".to_string(),
+                sha256: "d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e".to_string(),
+                download_urls: vec![
+                    "https://assets.geantendormi.top/models/service-ocr/PP-OCRv6_small/pp-ocrv6_small_det.onnx".to_string(),
+                ],
+                is_ready: false,
+            },
+            DependencyItem {
+                id: "pp-ocrv6-rec".to_string(),
+                name: "PP-OCRv6 图片文字识别模型".to_string(),
+                relative_path: "service-ocr/PP-OCRv6_small/pp-ocrv6_small_rec.onnx".to_string(),
+                size_bytes: 21159378,
+                size_formatted: "20.2 MB".to_string(),
+                sha256: "5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634".to_string(),
+                download_urls: vec![
+                    "https://assets.geantendormi.top/models/service-ocr/PP-OCRv6_small/pp-ocrv6_small_rec.onnx".to_string(),
+                ],
+                is_ready: false,
+            },
+            DependencyItem {
+                id: "ppocrv6-dict".to_string(),
+                name: "PP-OCRv6 字符词表".to_string(),
+                relative_path: "service-ocr/PP-OCRv6_small/ppocrv6_dict.txt".to_string(),
+                size_bytes: 93655,
+                size_formatted: "0.1 MB".to_string(),
+                sha256: "769e7fa79bb297b5f18d8dbd149e364a45bc61f2b3f574e5ea836f0b261c23a6".to_string(),
+                download_urls: vec![
+                    "https://assets.geantendormi.top/models/service-ocr/PP-OCRv6_small/ppocrv6_dict.txt".to_string(),
                 ],
                 is_ready: false,
             },

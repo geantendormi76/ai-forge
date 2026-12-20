@@ -1,7 +1,7 @@
 use crate::processor::{RealESRGANPostprocessor, RealESRGANPreprocessor};
 use crate::tiling::compute_grid;
 use crate::{UpscaleConfig, UpscaleResult};
-use app_ort::{open_session_auto, OrtInfer};
+use app_ort::{open_session_auto, OrtExecutionProvider, OrtInfer};
 use image::{imageops, DynamicImage, ImageBuffer, Rgb, RgbImage, Rgba, RgbaImage};
 use std::path::Path;
 use std::time::Instant;
@@ -40,6 +40,33 @@ impl RealESRGANModel {
 
     pub fn scale(&self) -> u32 {
         self.scale
+    }
+
+    /// 实测生效的执行提供器标签（不撒谎原则）：直接读会话真实配置的 EP，
+    /// 而不是不管走没走 GPU 都硬报 "RTX 显卡"。
+    ///
+    /// 本 crate 只编译 `cuda` feature，EP 只会是 CUDA 或 CPU 两种；
+    /// GPU 会话创建失败时 `open_session_auto` 已显式重建成 CPU，此处读到的
+    /// 就是重建后的真实结果。
+    pub fn ep_tag(&self) -> &'static str {
+        if self
+            .infer
+            .configured_providers()
+            .iter()
+            .any(|p| matches!(p, OrtExecutionProvider::CUDA { .. }))
+        {
+            "CUDA"
+        } else {
+            "CPU"
+        }
+    }
+
+    /// 进度回调与日志用的诚实文案：CUDA 走显卡超分，CPU 走兼容超分。
+    pub fn ep_progress_label(&self) -> &'static str {
+        match self.ep_tag() {
+            "CUDA" => "CUDA 显卡超分推理中",
+            _ => "CPU 兼容超分推理中",
+        }
     }
 
     pub fn forward_tile(&mut self, tile_image: &DynamicImage) -> Result<DynamicImage, String> {
@@ -114,9 +141,11 @@ impl UpscalePipeline {
         let tiles = compute_grid(img_w, img_h, tile_size, tile_pad);
         let total_tiles = tiles.len();
         let model_scale = self.model.scale();
+        let ep_tag = self.model.ep_tag();
+        let ep_progress_label = self.model.ep_progress_label();
 
         log::info!(
-            "🚀 [8K 超分流水线] 输入: {}x{}, 目标输出: {}x{} ({:.2}x), 切块总数: {} 块",
+            "🚀 [8K 超分流水线] 执行提供器: {ep_tag}, 输入: {}x{}, 目标输出: {}x{} ({:.2}x), 切块总数: {} 块",
             img_w, img_h, target_w, target_h, actual_scale, total_tiles
         );
 
@@ -124,7 +153,7 @@ impl UpscalePipeline {
 
         for (idx, tile) in tiles.iter().enumerate() {
             if let Some(ref cb) = progress_cb {
-                let msg = format!("RTX 显卡超分推理中 ({}/{})", idx + 1, total_tiles);
+                let msg = format!("{ep_progress_label} ({}/{})", idx + 1, total_tiles);
                 cb(idx + 1, total_tiles, &msg);
             }
 
@@ -139,7 +168,7 @@ impl UpscalePipeline {
             let tile_ms = t_tile_start.elapsed().as_millis();
 
             if idx == 0 || (idx + 1) == total_tiles || (idx + 1) % 5 == 0 {
-                log::info!("  ⚡ [GPU 推演切块] 第 {}/{} 块完成 (耗时: {} ms)", idx + 1, total_tiles, tile_ms);
+                log::info!("  ⚡ [{ep_tag} 推演切块] 第 {}/{} 块完成 (耗时: {} ms)", idx + 1, total_tiles, tile_ms);
             }
 
             let valid_x = tile.pad_left * model_scale;

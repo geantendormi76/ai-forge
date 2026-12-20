@@ -41,8 +41,8 @@ const upscaleGuides: GuideItem[] = [
   },
   {
     title: '4. 智能硬件加速',
-    tag: 'RTX 显卡直推',
-    desc: '系统已全自动激活 GPU 显存极速推导与防爆切块，无需手动调节。',
+    tag: 'GPU/CPU 自适应',
+    desc: '系统实测显卡后自动选择：有 N 卡走 CUDA 加速，无 N 卡自动落 CPU 兼容模式，全程防爆切块，无需手动调节。',
   },
 ];
 
@@ -76,7 +76,7 @@ const handleExecute = async () => {
     },
     {
       targetFormat: selectedCapMode.value === 'fast_4k' ? '4K 极速超清' : '8K 旗舰巨幅',
-      statusPrefix: 'RTX 显卡超分中',
+      statusPrefix: '自适应超分推理中',
     }
   );
 };
@@ -91,7 +91,7 @@ const handleExecute = async () => {
     queue-title="待超分图像队列"
     upload-button-text="选择图像文件"
     dropzone-title="把需要超清重建的图片拖放到这里"
-    dropzone-subtitle="支持 PNG、JPG、JPEG、WEBP、BMP 格式，纯血本地 GPU 矩阵直推"
+    dropzone-subtitle="支持 PNG、JPG、JPEG、WEBP、BMP 格式，纯血本地推理，GPU/CPU 自动适配"
     action-button-text="开始图像超分辨率重建"
     @execute="handleExecute"
   >

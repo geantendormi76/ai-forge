@@ -7,19 +7,23 @@
 //! 1. **硬件自适应**（[`hardware`]）：[`probe_cuda`] / [`detect_best_session_config`] /
 //!    [`open_session_auto`] —— 探测不到 GPU 就显式落 CPU，GPU 会话创建失败再显式重试一次；
 //! 2. **下游兼容扩展**（[`compat`]）：[`OrtInferExt`]（`infer_array4` / `infer_array3` /
-//!    `infer_scale_aware_array2` / `infer_dual_array3` / `infer_array2_i64`）与
-//!    [`for_control_flow_config`]，全部基于 `core-onnx-infer` 的零拷贝原语实现，零裸
-//!    `.unwrap()`。
+//!    `infer_dual_array3` / `infer_array2_i64`）与 [`for_control_flow_config`]，全部基于
+//!    `core-onnx-infer` 的零拷贝原语实现，零裸 `.unwrap()`；
+//! 3. **dtype 混合专用会话**（[`scale_aware_infer`]）：[`OrtScaleAwareInfer`] ——
+//!    PP-DocLayoutV3 输出为 f32/i32 混合 dtype，`core-onnx-infer` 原语强制全输出按
+//!    f32 抽取必报错，故仿 [`OrtI64Infer`] 模式自建会话只抽首输出。
 
 pub use core_onnx_infer::*;
 
 mod compat;
 pub mod i64_infer;
 mod hardware;
+mod scale_aware_infer;
 
 pub use compat::{for_control_flow_config, OrtInferExt};
 pub use hardware::{detect_best_session_config, open_session_auto, CudaProbe, probe_cuda};
 pub use i64_infer::OrtI64Infer;
+pub use scale_aware_infer::OrtScaleAwareInfer;
 
 #[cfg(test)]
 mod tests {

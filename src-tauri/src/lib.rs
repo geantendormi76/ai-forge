@@ -58,29 +58,20 @@ fn is_portable() -> bool {
 
 /// 探测应用自带的 `onnxruntime.dll`（不写死任何开发机绝对路径）。
 ///
-/// 优先级：环境变量 `ORT_DYLIB_PATH` → exe 目录 / `exe/bin` / `exe/resources`
-/// → 便携模式 `Data/bin` → `%LOCALAPPDATA%\紫电AI\Data\bin`；
+/// 优先级：
+/// 1. 环境变量 `ORT_DYLIB_PATH`；
+/// 2. 便携模式 `./Data/bin/onnxruntime.dll`（用户显式放置，最高文件级优先）；
+/// 3. 用户数据目录 `%LOCALAPPDATA%\紫电AI\Data\bin\onnxruntime.dll`（热更新下发的
+///    GPU 加速包落在此处时，必须能覆盖安装包内置的 CPU 版）；
+/// 4. 安装包同级 `exe_dir/{,bin/,resources/}onnxruntime.dll`。
+///
 /// 全部未命中时返回 `None`，交给 `app_ort::init_runtime(None)` 做祖先回溯兜底。
-fn resolve_app_ort_dylib() -> Option<PathBuf> {
+pub fn resolve_app_ort_dylib() -> Option<PathBuf> {
     if let Ok(raw) = std::env::var("ORT_DYLIB_PATH") {
         if !raw.is_empty() {
             let candidate = PathBuf::from(raw);
             if candidate.is_file() {
                 return Some(candidate);
-            }
-        }
-    }
-
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
-            for candidate in [
-                exe_dir.join("onnxruntime.dll"),
-                exe_dir.join("bin").join("onnxruntime.dll"),
-                exe_dir.join("resources").join("onnxruntime.dll"),
-            ] {
-                if candidate.is_file() {
-                    return Some(candidate);
-                }
             }
         }
     }
@@ -99,6 +90,20 @@ fn resolve_app_ort_dylib() -> Option<PathBuf> {
             .join("onnxruntime.dll");
         if candidate.is_file() {
             return Some(candidate);
+        }
+    }
+
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            for candidate in [
+                exe_dir.join("onnxruntime.dll"),
+                exe_dir.join("bin").join("onnxruntime.dll"),
+                exe_dir.join("resources").join("onnxruntime.dll"),
+            ] {
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
         }
     }
 
@@ -375,7 +380,9 @@ async fn run_format_convert(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     PortableEngine::init();
-    init_onnx_runtime();
+    // 日志订阅器必须在任何 tracing 发射点之前装好；guard 活到 run() 返回
+    // （run() 阻塞到应用退出），保证非阻塞队列里的日志全部刷盘。
+    let _log_guard = logging::init_logging();
 
     let logs_dir = resolve_log_dir_path();
     let output_dir = PortableEngine::resolve_data_path("outputs")
@@ -431,6 +438,10 @@ pub fn run() {
             run_image_translation
         ])
         .setup(move |_app| {
+            // setup 阶段 tauri-plugin-log 的全局 logger 已装好：此时发射的黑匣子头
+            // 与 ORT 初始化日志能经桥接层同时落进 zidian*.log 与 app.*.log 双轨。
+            logging::emit_blackbox_header();
+            init_onnx_runtime();
             Ok(())
         })
         .run(tauri::generate_context!())

@@ -287,6 +287,23 @@ impl FormatConvertService {
             }
         }
 
+        // 🌟 PNG / JPG -> JPEG (FFmpeg mjpeg 内存管道直转，端到端冒烟测试的固定靶)
+        if (ext == "png" || ext == "jpg" || ext == "jpeg")
+            && matches!(task.target_format.as_str(), "jpg" | "jpeg")
+        {
+            let ffmpeg_bin = resolve_ffmpeg_path();
+            match convert_image_to_jpeg_bytes(&ffmpeg_bin, &input_path) {
+                Ok(jpeg_bytes) => {
+                    let out_path = out_dir.join(format!("{}.jpg", stem));
+                    if let Err(e) = std::fs::write(&out_path, &jpeg_bytes) {
+                        return FormatConvertResult::error(&task.input_path, &ext, format!("写入 JPEG 失败: {}", e));
+                    }
+                    return FormatConvertResult::ok(&task.input_path, &out_path, "jpg");
+                }
+                Err(e) => return FormatConvertResult::error(&task.input_path, &ext, format!("JPEG 转码失败: {}", e)),
+            }
+        }
+
         // 🌟 PNG -> PDF (通过内存管道转标准 JPEG 灌入原生 PDF 1.4)
         if ext == "png" && task.target_format == "pdf" {
             let ffmpeg_bin = resolve_ffmpeg_path();

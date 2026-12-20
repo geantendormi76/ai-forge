@@ -1,13 +1,13 @@
 use crate::contracts::{LayoutConfig, LayoutResult};
 use crate::postprocess::LayoutPostProcess;
 use crate::preprocess::LayoutPreprocess;
-use app_ort::{open_session_auto, OrtInfer, OrtInferExt};
+use app_ort::OrtScaleAwareInfer;
 use image::RgbImage;
 use std::path::Path;
 use std::time::Instant;
 
 pub struct LayoutService {
-    infer: OrtInfer,
+    infer: OrtScaleAwareInfer,
     config: LayoutConfig,
     target_size: (u32, u32),
 }
@@ -19,11 +19,9 @@ impl LayoutService {
         config: Option<LayoutConfig>,
     ) -> Result<Self, String> {
         // 调用方显式给了设备串就尊重它；没给则走硬件自适应（普通笔记本自动落 CPU）。
-        let infer = match device_override {
-            Some(device) => OrtInfer::new(model_path, Some(device)),
-            None => open_session_auto(model_path),
-        }
-        .map_err(|e| format!("加载 PP-DocLayout ONNX 模型失败 ({:?}): {e}", model_path))?;
+        // 专用会话只抽首输出 f32：PP-DocLayoutV3 的 i32 辅助输出不会被强制抽取。
+        let infer = OrtScaleAwareInfer::open(model_path, device_override)
+            .map_err(|e| format!("加载 PP-DocLayout ONNX 模型失败 ({:?}): {e}", model_path))?;
 
         let config = config.unwrap_or_default();
         Ok(Self {

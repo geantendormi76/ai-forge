@@ -25,16 +25,6 @@ pub trait OrtInferExt {
     /// `Array4` 输入 → 拥有所有权的 3D 输出（CRNN 识别口径）。
     fn infer_array3(&mut self, input: &Array4<f32>) -> Result<Array3<f32>, OrtInferError>;
 
-    /// PP-DocLayout 专有：`image` + 可选 `im_shape` / `scale_factor` 三输入 → 2D 输出。
-    ///
-    /// 输入名按「含 `image` / `im_shape` / `scale` 子串」在真实声明名里匹配；
-    /// `image` 匹配不到就退回首输入，**不猜**张量顺序。
-    fn infer_scale_aware_array2(
-        &mut self,
-        image_input: &Array4<f32>,
-        orig_shape: (f32, f32),
-    ) -> Result<Array2<f32>, OrtInferError>;
-
     /// SLANet 专有：解构双 3D f32 输出（`bbox_preds [B,S,8]` + `structure_logits [B,S,V]`），
     /// 按 ONNX 声明顺序返回。
     fn infer_dual_array3(&mut self, input: &Array4<f32>)
@@ -76,81 +66,6 @@ impl OrtInferExt for OrtInfer {
             Array3::from_shape_vec(dim3(shape), out.to_vec()).map_err(|err| {
                 OrtInferError::InvalidInput(format!("output 3D shape mismatch: {err}"))
             })
-        })?;
-        result
-    }
-
-    fn infer_scale_aware_array2(
-        &mut self,
-        image_input: &Array4<f32>,
-        orig_shape: (f32, f32),
-    ) -> Result<Array2<f32>, OrtInferError> {
-        let (orig_w, orig_h) = orig_shape;
-        if orig_w <= 0.0 || orig_h <= 0.0 {
-            return Err(OrtInferError::InvalidInput(format!(
-                "invalid original shape {orig_shape:?} for scale-aware inference"
-            )));
-        }
-
-        let img_shape = image_input.shape();
-        if img_shape.len() != 4 {
-            return Err(OrtInferError::InvalidInput(format!(
-                "expected 4D image input, got shape {img_shape:?}"
-            )));
-        }
-        let target_h = img_shape[2] as f32;
-        let target_w = img_shape[3] as f32;
-        if target_h <= 0.0 || target_w <= 0.0 {
-            return Err(OrtInferError::InvalidInput(format!(
-                "invalid target shape ({target_w}, {target_h})"
-            )));
-        }
-        let scale_h = target_h / orig_h;
-        let scale_w = target_w / orig_w;
-
-        let model_name = self.model_name().to_string();
-        let declared_names: Vec<String> = self.input_names().to_vec();
-
-        let image_name = declared_names
-            .iter()
-            .find(|name| name.contains("image"))
-            .or_else(|| declared_names.first())
-            .map(String::as_str)
-            .ok_or_else(|| OrtInferError::Inference {
-                model_name: model_name.clone(),
-                context: "session exposes no input tensors".into(),
-            })?;
-
-        let image_data = owned_or_borrowed(image_input);
-        let im_shape: [f32; 2] = [target_h, target_w];
-        let scale_factor: [f32; 2] = [scale_h, scale_w];
-
-        let mut named_inputs: Vec<(&str, &[usize], &[f32])> =
-            vec![(image_name, img_shape, image_data.as_ref())];
-
-        if let Some(name) = declared_names.iter().find(|name| name.contains("im_shape")) {
-            named_inputs.push((name.as_str(), &[1, 2], im_shape.as_slice()));
-            tracing::debug!(input = %name, "PP-DocLayout im_shape 输入已挂载");
-        }
-        if let Some(name) = declared_names.iter().find(|name| name.contains("scale")) {
-            named_inputs.push((name.as_str(), &[1, 2], scale_factor.as_slice()));
-            tracing::debug!(input = %name, "PP-DocLayout scale_factor 输入已挂载");
-        }
-
-        let result = self.infer_multi_f32_view(&named_inputs, |outputs| {
-            let (_, shape, data) = *outputs.first().ok_or_else(|| OrtInferError::Inference {
-                model_name: model_name.clone(),
-                context: "session returned no output tensors".into(),
-            })?;
-            if shape.len() != 2 {
-                return Err(OrtInferError::InvalidInput(format!(
-                    "expected 2D output, got shape {shape:?}"
-                )));
-            }
-            Array2::from_shape_vec((shape[0] as usize, shape[1] as usize), data.to_vec())
-                .map_err(|err| {
-                    OrtInferError::InvalidInput(format!("output 2D shape mismatch: {err}"))
-                })
         })?;
         result
     }
