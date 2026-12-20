@@ -49,10 +49,10 @@ impl PdfRouteProbe {
     fn is_readable_char(c: char) -> bool {
         c.is_ascii_alphanumeric()
             || c.is_ascii_punctuation()
-            || (c >= '\u{4e00}' && c <= '\u{9fff}')
-            || (c >= '\u{3000}' && c <= '\u{303f}')
-            || (c >= '\u{ff00}' && c <= '\u{ffef}')
-            || (c >= '\u{2000}' && c <= '\u{206f}')
+            || ('\u{4e00}'..='\u{9fff}').contains(&c)
+            || ('\u{3000}'..='\u{303f}').contains(&c)
+            || ('\u{ff00}'..='\u{ffef}').contains(&c)
+            || ('\u{2000}'..='\u{206f}').contains(&c)
     }
 
     fn count_math_indicators(text: &str) -> usize {
@@ -192,13 +192,17 @@ impl PdfRouteProbe {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+    use shared_contracts::paths::resolve_test_data_dir;
 
     #[test]
     fn test_classify_three_golden_samples() {
-        let pdf_1 = PathBuf::from(r"C:\dev\ai-forge\test\parse\1.pdf");
-        let pdf_2 = PathBuf::from(r"C:\dev\ai-forge\test\parse\2.pdf");
-        let pdf_3 = PathBuf::from(r"C:\dev\ai-forge\test\parse\3.pdf");
+        let Some(parse_dir) = resolve_test_data_dir().map(|root| root.join("parse")) else {
+            println!("⚠️ [跳过] 未设置 AI_FORGE_TEST_DATA_DIR，无黄金样本 PDF");
+            return;
+        };
+        let pdf_1 = parse_dir.join("1.pdf");
+        let pdf_2 = parse_dir.join("2.pdf");
+        let pdf_3 = parse_dir.join("3.pdf");
 
         println!("\n⚡ ===== [PDF 智能分类器 3 大黄金样本实弹打靶] =====");
 

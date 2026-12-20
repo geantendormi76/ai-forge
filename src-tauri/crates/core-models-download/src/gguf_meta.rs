@@ -338,7 +338,7 @@ pub fn probe_file_header(path: &Path, wanted_keys: &[&str]) -> Result<GgufMetada
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+    use crate::ModelManager;
 
     #[test]
     fn test_synthetic_gguf_parsing() {
@@ -378,35 +378,47 @@ mod tests {
 
     #[test]
     fn test_real_local_models_probe() {
+        // 模型根目录由统一寻址底座推导（便携/环境变量/LOCALAPPDATA），绝不写死开发机路径
+        let base_dir = ModelManager::resolve_models_base_dir();
         let candidates = [
-            PathBuf::from(r"C:\dev\ai-forge\models\service-translation\Hy-MT2-1.8B-Q4.gguf"),
-            PathBuf::from(r"C:\dev\ai-forge\models\service-asr\MOSS-Transcribe-Diarize-Q5_K_M.gguf"),
+            base_dir.join("service-translation").join("Hy-MT2-1.8B-Q4.gguf"),
+            base_dir.join("service-asr").join("MOSS-Transcribe-Diarize-Q5_K_M.gguf"),
         ];
 
+        let mut probed = 0usize;
         for path in &candidates {
-            if path.exists() {
-                let t0 = std::time::Instant::now();
-                let meta = probe_file_header(
-                    path,
-                    &[
-                        "general.architecture",
-                        "general.name",
-                        "llama.context_length",
-                        "general.size_label",
-                    ],
-                )
-                .expect("解析本地 GGUF 头部失败");
-                let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-
-                println!("\n🔍 [GGUF 真实大模型 64KB 极速嗅探结果]");
-                println!("   • 模型文件:       {:?}", path.file_name().unwrap());
-                println!("   • 架构识别:       {:?}", meta.get_str("general.architecture"));
-                println!("   • 模型名称:       {:?}", meta.get_str("general.name"));
-                println!("   • 上下文限制:     {:?}", meta.get_u64("llama.context_length"));
-                println!("   ⏱️ 纯物理嗅探耗时: {:.3} ms (0.001 秒级极速！)", elapsed_ms);
-
-                assert!(elapsed_ms < 300.0, "头部嗅探耗时必须在毫秒级内完成");
+            if !path.exists() {
+                println!("⚠️ [跳过] 本地未预置 GGUF 模型: {:?}", path);
+                continue;
             }
+            probed += 1;
+            let t0 = std::time::Instant::now();
+            let meta = probe_file_header(
+                path,
+                &[
+                    "general.architecture",
+                    "general.name",
+                    "llama.context_length",
+                    "general.size_label",
+                ],
+            )
+            .expect("解析本地 GGUF 头部失败");
+            let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+            println!("\n🔍 [GGUF 真实大模型 64KB 极速嗅探结果]");
+            println!("   • 模型文件:       {:?}", path.file_name().unwrap());
+            println!("   • 架构识别:       {:?}", meta.get_str("general.architecture"));
+            println!("   • 模型名称:       {:?}", meta.get_str("general.name"));
+            println!("   • 上下文限制:     {:?}", meta.get_u64("llama.context_length"));
+            println!("   ⏱️ 纯物理嗅探耗时: {:.3} ms (0.001 秒级极速！)", elapsed_ms);
+
+            assert!(elapsed_ms < 300.0, "头部嗅探耗时必须在毫秒级内完成");
         }
+
+        println!(
+            "ℹ️ 本机实际嗅探模型数: {}/{}（0 表示未预置模型，属正常跳过）",
+            probed,
+            candidates.len()
+        );
     }
 }

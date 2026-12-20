@@ -112,8 +112,8 @@ impl NormalizeImage {
                         let b = rgb[pixel_idx + 2];
                         let pixels = [r as f32, g as f32, b as f32];
 
-                        out[0 * hw + i] = pixels[src_ch[0]] * alpha[0] + beta[0];
-                        out[1 * hw + i] = pixels[src_ch[1]] * alpha[1] + beta[1];
+                        out[i] = pixels[src_ch[0]] * alpha[0] + beta[0];
+                        out[hw + i] = pixels[src_ch[1]] * alpha[1] + beta[1];
                         out[2 * hw + i] = pixels[src_ch[2]] * alpha[2] + beta[2];
                     }
                 }

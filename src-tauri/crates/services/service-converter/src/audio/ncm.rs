@@ -38,7 +38,7 @@ pub struct NcmDecryptedResult {
 fn aes_128_ecb_decrypt(data: &[u8], key: &[u8; 16]) -> Vec<u8> {
     let cipher = Aes128::new(GenericArray::from_slice(key));
     let mut out = data.to_vec();
-    for chunk in out.chunks_exact_mut(16) {
+    for chunk in out.as_chunks_mut::<16>().0 {
         let block = GenericArray::from_mut_slice(chunk);
         cipher.decrypt_block(block);
     }
@@ -48,10 +48,10 @@ fn aes_128_ecb_decrypt(data: &[u8], key: &[u8; 16]) -> Vec<u8> {
 fn pkcs7_unpad(data: &[u8]) -> &[u8] {
     if let Some(&pad_len) = data.last() {
         let pad = pad_len as usize;
-        if pad > 0 && pad <= 16 && pad <= data.len() {
-            if data[data.len() - pad..].iter().all(|&b| b == pad_len) {
-                return &data[..data.len() - pad];
-            }
+        if pad > 0 && pad <= 16 && pad <= data.len()
+            && data[data.len() - pad..].iter().all(|&b| b == pad_len)
+        {
+            return &data[..data.len() - pad];
         }
     }
     data
@@ -59,8 +59,8 @@ fn pkcs7_unpad(data: &[u8]) -> &[u8] {
 
 pub fn ncm_key_stream(rc4key: &[u8]) -> [u8; 256] {
     let mut s = [0u8; 256];
-    for i in 0..256 {
-        s[i] = i as u8;
+    for (i, slot) in s.iter_mut().enumerate() {
+        *slot = i as u8;
     }
     let mut j = 0u8;
     for i in 0..256 {
@@ -68,11 +68,11 @@ pub fn ncm_key_stream(rc4key: &[u8]) -> [u8; 256] {
         s.swap(i, j as usize);
     }
     let mut k = [0u8; 256];
-    for i in 0..256 {
+    for (i, slot) in k.iter_mut().enumerate() {
         let a = (i + 1) & 255;
         let sa = s[a] as usize;
         let b = s[(a + sa) & 255] as usize;
-        k[i] = s[(sa + b) & 255];
+        *slot = s[(sa + b) & 255];
     }
     k
 }
@@ -104,7 +104,7 @@ pub fn detect_audio_format(buf: &[u8]) -> &'static str {
 }
 
 pub fn detect_cover_format(buf: &[u8]) -> Option<String> {
-    if buf.len() >= 8 && &buf[..8] == &[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] {
+    if buf.len() >= 8 && buf[..8] == [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] {
         return Some("png".to_string());
     }
     if buf.len() >= 3 && buf[0] == 0xff && buf[1] == 0xd8 && buf[2] == 0xff {

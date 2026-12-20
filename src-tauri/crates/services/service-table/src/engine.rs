@@ -1,6 +1,6 @@
 use crate::decoder::{TableError, TableResult, TableStructureDecode};
 use crate::types::TableStructureResult;
-use core_onnx_infer::OrtInfer;
+use app_ort::{open_session_auto, OrtInfer, OrtInferExt};
 use std::path::Path;
 
 pub fn preprocess_image(img: &image::RgbImage, target_size: u32) -> (ndarray::Array4<f32>, (f32, f32)) {
@@ -49,7 +49,7 @@ impl TableEngine {
         // 调用方显式给了设备串就尊重它；没给则走硬件自适应（普通笔记本自动落 CPU）。
         let infer = match device_override {
             Some(device) => OrtInfer::new(model_path, Some(device)),
-            None => OrtInfer::new_auto(model_path),
+            None => open_session_auto(model_path),
         }
         .map_err(|e| TableError::Infer(e.to_string()))?;
         let decoder = TableStructureDecode::from_dict_file(dict_path)?;

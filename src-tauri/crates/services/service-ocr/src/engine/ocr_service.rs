@@ -2,42 +2,68 @@ use crate::core::errors::OCRError;
 use crate::engine::ocr_engine::OcrEngine;
 use crate::models::text_region::TextRegion;
 use image::DynamicImage;
+use shared_contracts::paths::resolve_models_base_dir;
 use std::path::{Path, PathBuf};
 
 pub struct OcrService;
 
 impl OcrService {
+    /// 默认模型寻址：统一从模型基准区拼子路径（含旧 tool-pdf-parse 布局兼容）。
     pub fn resolve_default_det_model_path() -> PathBuf {
+        let base_dir = resolve_models_base_dir();
         let candidates = [
-            PathBuf::from(r"C:\dev\ai-forge\models\service-ocr\PP-OCRv6_small\pp-ocrv6_small_det.onnx"),
-            PathBuf::from(r"C:\dev\rpa\models\pp-ocrv6_small\pp-ocrv6_small_det.onnx"),
-            PathBuf::from(r"C:\dev\ai-forge\models\tool-pdf-parse\PP-OCRv6_medium_det\model.onnx"),
+            base_dir
+                .join("service-ocr")
+                .join("PP-OCRv6_small")
+                .join("pp-ocrv6_small_det.onnx"),
+            base_dir
+                .join("tool-pdf-parse")
+                .join("PP-OCRv6_medium_det")
+                .join("model.onnx"),
         ];
-        candidates.into_iter().find(|p| p.exists()).unwrap_or_else(|| {
-            PathBuf::from(r"C:\dev\ai-forge\models\service-ocr\PP-OCRv6_small\pp-ocrv6_small_det.onnx")
-        })
+        let primary = candidates[0].clone();
+        candidates
+            .into_iter()
+            .find(|candidate| candidate.is_file())
+            .unwrap_or(primary)
     }
 
     pub fn resolve_default_rec_model_path() -> PathBuf {
+        let base_dir = resolve_models_base_dir();
         let candidates = [
-            PathBuf::from(r"C:\dev\ai-forge\models\service-ocr\PP-OCRv6_small\pp-ocrv6_small_rec.onnx"),
-            PathBuf::from(r"C:\dev\rpa\models\pp-ocrv6_small\pp-ocrv6_small_rec.onnx"),
-            PathBuf::from(r"C:\dev\ai-forge\models\tool-pdf-parse\PP-OCRv6_medium_rec\model.onnx"),
+            base_dir
+                .join("service-ocr")
+                .join("PP-OCRv6_small")
+                .join("pp-ocrv6_small_rec.onnx"),
+            base_dir
+                .join("tool-pdf-parse")
+                .join("PP-OCRv6_medium_rec")
+                .join("model.onnx"),
         ];
-        candidates.into_iter().find(|p| p.exists()).unwrap_or_else(|| {
-            PathBuf::from(r"C:\dev\ai-forge\models\service-ocr\PP-OCRv6_small\pp-ocrv6_small_rec.onnx")
-        })
+        let primary = candidates[0].clone();
+        candidates
+            .into_iter()
+            .find(|candidate| candidate.is_file())
+            .unwrap_or(primary)
     }
 
     pub fn resolve_default_dict_path() -> PathBuf {
+        let base_dir = resolve_models_base_dir();
         let candidates = [
-            PathBuf::from(r"C:\dev\ai-forge\models\service-ocr\PP-OCRv6_small\ppocrv6_dict.txt"),
-            PathBuf::from(r"C:\dev\rpa\models\pp-ocrv6_small\ppocrv6_dict.txt"),
-            PathBuf::from(r"C:\dev\ai-forge\models\tool-pdf-parse\PP-OCRv6_medium_rec\ppocrv6_dict.txt"),
+            base_dir
+                .join("service-ocr")
+                .join("PP-OCRv6_small")
+                .join("ppocrv6_dict.txt"),
+            base_dir
+                .join("tool-pdf-parse")
+                .join("PP-OCRv6_medium_rec")
+                .join("ppocrv6_dict.txt"),
         ];
-        candidates.into_iter().find(|p| p.exists()).unwrap_or_else(|| {
-            PathBuf::from(r"C:\dev\ai-forge\models\service-ocr\PP-OCRv6_small\ppocrv6_dict.txt")
-        })
+        let primary = candidates[0].clone();
+        candidates
+            .into_iter()
+            .find(|candidate| candidate.is_file())
+            .unwrap_or(primary)
     }
 
     pub fn default_engine() -> Result<OcrEngine, OCRError> {

@@ -116,14 +116,18 @@ impl HybridEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use shared_contracts::paths::{resolve_test_data_dir, resolve_test_output_dir};
     use std::fs;
-    use std::path::PathBuf;
 
     #[tokio::test]
     async fn test_hybrid_engine_e2e() {
-        let pdf_1 = PathBuf::from(r"C:\dev\ai-forge\test\parse\1.pdf");
-        let pdf_2 = PathBuf::from(r"C:\dev\ai-forge\test\parse\2.pdf");
-        let out_dir = PathBuf::from(r"C:\dev\ai-forge\test\parse\outs");
+        let Some(parse_dir) = resolve_test_data_dir().map(|root| root.join("parse")) else {
+            println!("⚠️ [跳过] 未设置 AI_FORGE_TEST_DATA_DIR，无 PDF 夹具");
+            return;
+        };
+        let pdf_1 = parse_dir.join("1.pdf");
+        let pdf_2 = parse_dir.join("2.pdf");
+        let out_dir = resolve_test_output_dir("pdf-parse");
         let _ = fs::create_dir_all(&out_dir);
 
         println!("\n⚡ ===== [Hybrid 智能按页全量调度端到端打靶测试] =====");

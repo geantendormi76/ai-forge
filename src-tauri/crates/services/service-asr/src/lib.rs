@@ -1,4 +1,8 @@
 use serde::{Deserialize, Serialize};
+use shared_contracts::{
+    external::{path_fallback_command, resolve_ffmpeg_binary, spawn_failure_message, FFMPEG_FILE},
+    paths::resolve_models_base_dir,
+};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -45,18 +49,19 @@ pub type AsrProgressCallback = Arc<dyn Fn(usize, usize, &str) + Send + Sync + 's
 pub struct AsrService;
 
 impl AsrService {
+    /// MOSS GGUF 模型寻址：统一从模型基准区拼子路径，零开发机绝对路径。
     fn resolve_model_path() -> PathBuf {
+        let base_dir = resolve_models_base_dir();
         let candidates = [
-            PathBuf::from(r"C:\dev\ai-forge\models\service-asr\MOSS-Transcribe-Diarize-Q5_K_M.gguf"),
-            PathBuf::from(r"C:\dev\ai-forge\models\service-asr\MOSS-Transcribe-Diarize-Q4_K_M.gguf"),
-            PathBuf::from(r"C:\dev\ai-forge\models\tool-ASR\MOSS-Transcribe-Diarize-Q5_K_M.gguf"),
+            base_dir.join("service-asr").join("MOSS-Transcribe-Diarize-Q5_K_M.gguf"),
+            base_dir.join("service-asr").join("MOSS-Transcribe-Diarize-Q4_K_M.gguf"),
+            base_dir.join("tool-ASR").join("MOSS-Transcribe-Diarize-Q5_K_M.gguf"),
         ];
-        for candidate in candidates {
-            if candidate.exists() {
-                return candidate;
-            }
-        }
-        PathBuf::from(r"C:\dev\ai-forge\models\service-asr\MOSS-Transcribe-Diarize-Q5_K_M.gguf")
+        let primary = candidates[0].clone();
+        candidates
+            .into_iter()
+            .find(|candidate| candidate.is_file())
+            .unwrap_or(primary)
     }
 
     fn load_audio_pcm_16k_mono(audio_path: &Path) -> Result<Vec<f32>, String> {
@@ -84,7 +89,11 @@ impl AsrService {
             }
         }
 
-        let mut cmd = std::process::Command::new("ffmpeg");
+        // 全仓统一寻址：环境变量 → 便携 Data/bin → exe 目录 → %LOCALAPPDATA%；
+        // 一个都没命中时才落回系统 PATH。
+        let ffmpeg_bin =
+            resolve_ffmpeg_binary().unwrap_or_else(|| path_fallback_command(FFMPEG_FILE));
+        let mut cmd = std::process::Command::new(&ffmpeg_bin);
         #[cfg(target_os = "windows")]
         cmd.creation_flags(CREATE_NO_WINDOW);
 
@@ -100,7 +109,7 @@ impl AsrService {
             .arg("1")
             .arg("pipe:1")
             .output()
-            .map_err(|e| format!("调起 FFmpeg 解码器失败: {e}"))?;
+            .map_err(|e| spawn_failure_message(FFMPEG_FILE, &e))?;
 
         if !output.status.success() {
             return Err(format!(
@@ -111,7 +120,7 @@ impl AsrService {
 
         let pcm_f32: Vec<f32> = output
             .stdout
-            .chunks_exact(2)
+            .as_chunks::<2>().0.iter()
             .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]) as f32 / 32768.0)
             .collect();
 
@@ -186,10 +195,12 @@ impl AsrService {
                 });
             }
 
-            let mut run_opts = RunOptions::default();
-            run_opts.task = Task::Transcribe;
-            run_opts.timestamps = TimestampKind::Auto;
-            run_opts.diarize = Diarize::On;
+            let mut run_opts = RunOptions {
+                task: Task::Transcribe,
+                timestamps: TimestampKind::Auto,
+                diarize: Diarize::On,
+                ..Default::default()
+            };
             if let Some(lang) = &options.language {
                 if lang != "auto" && !lang.is_empty() {
                     run_opts.language = Some(lang.clone());
@@ -199,7 +210,7 @@ impl AsrService {
             let mut collected_segments: Vec<RawSegment> = Vec::new();
             let mut chunk_start_idx = 0;
             let mut chunk_id = 1;
-            let total_chunks = (total_samples + CHUNK_SAMPLES - 1) / CHUNK_SAMPLES;
+            let total_chunks = total_samples.div_ceil(CHUNK_SAMPLES);
 
             while chunk_start_idx < total_samples {
                 if let Some(ref ct) = cancel_token {
@@ -242,7 +253,7 @@ impl AsrService {
                     }
                     Err(e) => {
                         watcher_stop.store(true, Ordering::Relaxed);
-                        if session.was_aborted() || cancel_token.as_ref().map_or(false, |ct| ct.load(Ordering::Relaxed)) {
+                        if session.was_aborted() || cancel_token.as_ref().is_some_and(|ct| ct.load(Ordering::Relaxed)) {
                             return Err("任务已由用户主动取消".into());
                         }
                         return Err(format!("切片 [{chunk_id}/{total_chunks}] 推导失败: {e}"));
@@ -279,8 +290,7 @@ impl AsrService {
             Ok(collected_segments)
         })
         .await
-        .map_err(|e| format!("Tokio 线程调度异常: {e}"))?
-        .map_err(|e| e)?;
+        .map_err(|e| format!("Tokio 线程调度异常: {e}"))??;
 
         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let audio_file = audio_path_buf

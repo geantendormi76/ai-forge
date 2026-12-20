@@ -48,14 +48,18 @@ impl DeepTrackEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use shared_contracts::paths::{resolve_test_data_dir, resolve_test_output_dir};
     use std::fs;
-    use std::path::PathBuf;
 
     #[tokio::test]
     async fn test_deep_track_scanned_pipeline() {
-        let pdf_1 = PathBuf::from(r"C:\dev\ai-forge\test\parse\1_scanned.pdf");
-        let pdf_2 = PathBuf::from(r"C:\dev\ai-forge\test\parse\2_scanned.pdf");
-        let out_dir = PathBuf::from(r"C:\dev\ai-forge\test\parse\outs");
+        let Some(parse_dir) = resolve_test_data_dir().map(|root| root.join("parse")) else {
+            println!("⚠️ [跳过] 未设置 AI_FORGE_TEST_DATA_DIR，无扫描件 PDF 夹具");
+            return;
+        };
+        let pdf_1 = parse_dir.join("1_scanned.pdf");
+        let pdf_2 = parse_dir.join("2_scanned.pdf");
+        let out_dir = resolve_test_output_dir("pdf-parse");
         let _ = fs::create_dir_all(&out_dir);
 
         println!("\n⚡ ===== [DeepTrack 纯位图扫描件视觉 OCR 实弹打靶启动] =====");

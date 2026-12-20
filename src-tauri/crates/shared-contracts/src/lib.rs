@@ -3,8 +3,37 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::sync::{Semaphore, SemaphorePermit};
 
+pub mod external;
+pub mod paths;
+pub mod translation;
+
+pub use external::{
+    expected_placement_hint, external_binary_candidates, path_fallback_command,
+    resolve_external_binary, resolve_ffmpeg_binary, resolve_ffprobe_binary, resolve_pdfium_dll,
+    resolve_translate_worker_binary, spawn_failure_message, FFMPEG_ENV, FFMPEG_FILE,
+    FFPROBE_ENV, FFPROBE_FILE, PDFIUM_ENV, PDFIUM_FILE, TRANSLATE_WORKER_ENV, TRANSLATE_WORKER_FILE,
+};
+pub use paths::{
+    resolve_cuda_runtime_dir, resolve_models_base_dir, resolve_test_data_dir,
+    resolve_test_output_dir, MODELS_DIR_ENV, TEST_DATA_DIR_ENV,
+};
+pub use translation::{
+    run_translation_worker, PureTranslationRequest, PureTranslationResponse,
+    TranslateProgressCallback, TranslateWorkerEvent,
+};
+
 pub const TOTAL_VRAM_POOL_MB: usize = 11_000;
 pub const TOKEN_UNIT_MB: usize = 1_000;
+
+/// 无独显/核显机器上的保守并发预算（4 GB 有效池）。
+/// 为什么是 4：CPU 推理与共享显存都要吃内存，两个 Heavy 任务并行已接近普通轻薄本上限。
+pub const CONSERVATIVE_VRAM_POOL_MB: usize = 4_000;
+
+// 编译期不变量：无独显预算必须严格小于独显预算，否则“硬件自适应”就是假的。
+const _: () = assert!(
+    CONSERVATIVE_VRAM_POOL_MB < TOTAL_VRAM_POOL_MB,
+    "CONSERVATIVE_VRAM_POOL_MB 必须小于 TOTAL_VRAM_POOL_MB"
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TaskWeight {
@@ -43,8 +72,18 @@ impl VramTokenGuard {
         }
     }
 
-    pub fn default_rtx3060() -> Self {
-        Self::new(TOTAL_VRAM_POOL_MB / TOKEN_UNIT_MB)
+    /// 桌面端通用并发预算：不再默认假定所有用户都是「RTX 3060 12G」。
+    ///
+    /// `cuda_available` 必须是**实测**结论（例如 `app_ort::probe_cuda().usable`），
+    /// 而不是配置里的猜测：探测成立才按 [`TOTAL_VRAM_POOL_MB`] 放开并发，否则收敛到
+    /// [`CONSERVATIVE_VRAM_POOL_MB`] 触发 CPU 降级保护。
+    pub fn for_desktop_auto(cuda_available: bool) -> Self {
+        let pool_mb = if cuda_available {
+            TOTAL_VRAM_POOL_MB
+        } else {
+            CONSERVATIVE_VRAM_POOL_MB
+        };
+        Self::new(pool_mb / TOKEN_UNIT_MB)
     }
 
     pub async fn acquire(&self, weight: TaskWeight) -> Result<VramPermit<'_>, String> {
@@ -101,5 +140,26 @@ impl<'a> Drop for VramPermit<'a> {
     fn drop(&mut self) {
         let mb = self.weight.required_mb();
         self.guard.used_vram_mb.fetch_sub(mb, Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_auto_budget_follows_the_measured_probe() {
+        let gpu = VramTokenGuard::for_desktop_auto(true);
+        assert_eq!(gpu.available_vram_mb(), TOTAL_VRAM_POOL_MB);
+
+        let cpu = VramTokenGuard::for_desktop_auto(false);
+        assert_eq!(cpu.available_vram_mb(), CONSERVATIVE_VRAM_POOL_MB);
+    }
+
+    #[test]
+    fn cpu_budget_refuses_a_heavy_task() {
+        let cpu = VramTokenGuard::for_desktop_auto(false);
+        assert!(cpu.try_acquire(TaskWeight::Heavy).is_none());
+        assert!(cpu.try_acquire(TaskWeight::Light).is_some());
     }
 }

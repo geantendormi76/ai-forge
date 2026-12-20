@@ -1,1 +1,1 @@
-pub use core_onnx_infer::OrtInfer;
+pub use app_ort::{open_session_auto, OrtInfer, OrtInferExt};

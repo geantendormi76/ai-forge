@@ -6,6 +6,9 @@ configs/.assets/
 models/
 bin/
 
+# Tauri 打包内建的跨机二进制（由 scripts/prepare_bins.ps1 落盘，严禁进 Git）
+src-tauri/resources/bin/
+
 # Python 专属沙箱与字节码 (防污染)
 **/.venv/
 **/__pycache__/
@@ -43,6 +46,7 @@ dist-ssr/
 .env
 .env.*
 !.env.example
+.dev.vars
 .db
 cloudreve
 

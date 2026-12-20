@@ -12,6 +12,7 @@ service-ocr = { path = "../service-ocr" }
 service-layout = { path = "../service-layout" }
 service-formula = { path = "../service-formula" }
 service-table = { path = "../service-table" }
+shared-contracts = { path = "../../shared-contracts" }
 image = "0.25"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

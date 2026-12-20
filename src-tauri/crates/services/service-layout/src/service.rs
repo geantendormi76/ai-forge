@@ -1,7 +1,7 @@
 use crate::contracts::{LayoutConfig, LayoutResult};
 use crate::postprocess::LayoutPostProcess;
 use crate::preprocess::LayoutPreprocess;
-use core_onnx_infer::OrtInfer;
+use app_ort::{open_session_auto, OrtInfer, OrtInferExt};
 use image::RgbImage;
 use std::path::Path;
 use std::time::Instant;
@@ -21,7 +21,7 @@ impl LayoutService {
         // 调用方显式给了设备串就尊重它；没给则走硬件自适应（普通笔记本自动落 CPU）。
         let infer = match device_override {
             Some(device) => OrtInfer::new(model_path, Some(device)),
-            None => OrtInfer::new_auto(model_path),
+            None => open_session_auto(model_path),
         }
         .map_err(|e| format!("加载 PP-DocLayout ONNX 模型失败 ({:?}): {e}", model_path))?;
 

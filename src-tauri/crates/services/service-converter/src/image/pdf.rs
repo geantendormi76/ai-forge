@@ -127,8 +127,9 @@ pub fn build_jpeg_to_pdf(jpeg_bytes: &[u8]) -> Result<Vec<u8>, String> {
     let body_len: usize = chunks.iter().map(|c| c.len()).sum();
 
     let mut xref = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
-    for number in 1..=objects.len() {
-        xref.push_str(&format!("{:010} 00000 n \n", offsets[number]));
+    // offsets[0] 是 free-object 占位，xref 表只需从 1 号对象开始逐条列出。
+    for obj_offset in offsets.iter().skip(1) {
+        xref.push_str(&format!("{:010} 00000 n \n", *obj_offset));
     }
 
     let trailer = format!(
@@ -245,8 +246,9 @@ pub fn build_images_pdf(pages: &[ImagePageInput]) -> Result<Vec<u8>, String> {
     let body_len: usize = chunks.iter().map(|c| c.len()).sum();
 
     let mut xref = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
-    for number in 1..=objects.len() {
-        xref.push_str(&format!("{:010} 00000 n \n", offsets[number]));
+    // offsets[0] 是 free-object 占位，xref 表只需从 1 号对象开始逐条列出。
+    for obj_offset in offsets.iter().skip(1) {
+        xref.push_str(&format!("{:010} 00000 n \n", *obj_offset));
     }
 
     let trailer = format!(

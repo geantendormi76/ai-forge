@@ -1,23 +1,22 @@
 use service_doc_parse::DocParseEngine;
 use service_pdfium::PdfiumEngine;
+use shared_contracts::paths::{resolve_test_data_dir, resolve_test_output_dir};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Instant;
 
 fn resolve_fixture(filenames: &[&str]) -> Option<PathBuf> {
-    for name in filenames {
-        let p = PathBuf::from(format!(r"C:\dev\ai-forge\test\fixtures\{}", name));
-        if p.exists() {
-            return Some(p);
-        }
-    }
-    None
+    let test_root = resolve_test_data_dir()?;
+    let fixtures = test_root.join("fixtures");
+    filenames
+        .iter()
+        .map(|name| fixtures.join(name))
+        .find(|p| p.is_file())
 }
 
 #[test]
 fn test_super_doc_parse_tdd_pipeline() {
-    let out_dir = Path::new(r"C:\dev\ai-forge\test\outs\service-doc-parse");
-    fs::create_dir_all(out_dir).expect("无法创建测试输出目录");
+    let out_dir = resolve_test_output_dir("service-doc-parse");
 
     println!("\n🚀 ===== [service-doc-parse 超级底座 TDD 真实打靶测试] =====");
 
@@ -48,7 +47,7 @@ fn test_super_doc_parse_tdd_pipeline() {
             let dyn_img = PdfiumEngine::render_page_to_image(&pdf_path, page_idx, 300)
                 .expect("300DPI 渲染失败");
 
-            let (ast, markdown) = engine.parse_image_ast(&dyn_img, page_idx)
+            let (_ast, markdown) = engine.parse_image_ast(&dyn_img, page_idx)
                 .expect("超级底座 AST 排版解析失败");
 
             let elapsed_ms = page_t0.elapsed().as_secs_f64() * 1000.0;

@@ -5,7 +5,7 @@ edition = "2021"
 
 [dependencies]
 core-models-download = { path = "../../core-models-download" }
-core-onnx-infer = { path = "../../core-onnx-infer", features = ["cuda"] }
+app-ort = { path = "../../app-ort", features = ["cuda"] }
 shared-contracts = { path = "../../shared-contracts" }
 # 已移除直接 `ort` 依赖：本 crate 源码内零 `ort::` 引用（rg 实测），
 # 所有推理均经 `core-onnx-infer` 暴露的类型完成，多带一份 ort 只会制造双版本风险。

@@ -57,10 +57,10 @@ pub fn decode_bmp_to_raw(buf: &[u8]) -> Result<RawBitmapBuffer, String> {
         return Err(format!("暂不支持 {} 位 BMP", bit_count));
     }
 
-    let height = height_raw.abs() as usize;
+    let height = height_raw.unsigned_abs() as usize;
     let width_u = width as usize;
     let top_down = height_raw < 0;
-    let row_bytes = ((width_u * bit_count as usize + 31) / 32) * 4;
+    let row_bytes = (width_u * bit_count as usize).div_ceil(32) * 4;
 
     let mut palette: Vec<[u8; 3]> = Vec::new();
     if bit_count <= 8 {

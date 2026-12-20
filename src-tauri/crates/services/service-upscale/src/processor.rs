@@ -1,5 +1,5 @@
 // 🛡️ 8K 视觉超分 - 纯血零拷贝预处理与 Rayon 多核并行解码器 (processor.rs)
-// 100% 外科手术式 1:1 直译自 ai-toolkit Commit 776957e
+// 100% 外科手术式 1:1 直译自上游参考实现 Commit 776957e
 
 use image::{DynamicImage, GenericImageView, ImageBuffer, RgbImage};
 use ndarray::Array4;

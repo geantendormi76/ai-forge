@@ -29,7 +29,7 @@ pub fn convert_kgma_bytes(buf: &[u8]) -> Result<(Vec<u8>, String), String> {
     if buf.len() < 0x3c {
         return Err("KGMA 文件过小或不完整".into());
     }
-    if &buf[0..16] != KGM_HEADER {
+    if buf[0..16] != KGM_HEADER {
         return Err("不是合法的 KGM/KGMA 加密音频文件".into());
     }
 
@@ -58,7 +58,7 @@ pub fn convert_kgma_bytes(buf: &[u8]) -> Result<(Vec<u8>, String), String> {
     for (i, b) in audio.iter_mut().enumerate() {
         let mut val = *b;
         val ^= file_box[i % 17];
-        val ^= (val << 4) & 0xff;
+        val ^= val << 4;
         val ^= slot_box[i % 16];
         val ^= xor_collapse_u32(i as u32);
         *b = val;

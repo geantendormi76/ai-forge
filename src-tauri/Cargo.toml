@@ -33,7 +33,7 @@ image = "0.25"
 shared-contracts = { path = "crates/shared-contracts" }
 core-models-download = { path = "crates/core-models-download" }
 core-security = { path = "crates/core-security" }
-core-onnx-infer = { path = "crates/core-onnx-infer" }
+app-ort = { path = "crates/app-ort" }
 
 # 🛡️ 10 大纯血原子模型底座 (100% 完整挂载)
 service-pdfium = { path = "crates/services/service-pdfium" }
@@ -43,7 +43,8 @@ service-formula = { path = "crates/services/service-formula" }
 service-table = { path = "crates/services/service-table" }
 service-doc-parse = { path = "crates/services/service-doc-parse" }
 service-upscale = { path = "crates/services/service-upscale" }
-service-translation = { path = "crates/services/service-translation" }
+# 🛡️ service-translation 不再进入主程序依赖图（消除 llama-cpp 链接冲突），
+# 仅以 workspace member 形式独立编译为 ai-forge-translate-worker.exe 进程
 service-asr = { path = "crates/services/service-asr" }
 service-converter = { path = "crates/services/service-converter" }
 
@@ -60,7 +61,7 @@ members = [
     "crates/core-security",
     "crates/core-models-download",
     "crates/shared-contracts",
-    "crates/core-onnx-infer",
+    "crates/app-ort",
     "crates/services/service-asr",
     "crates/services/service-translation",
     "crates/services/service-layout",

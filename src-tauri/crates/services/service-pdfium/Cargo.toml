@@ -8,6 +8,7 @@ name = "service_pdfium"
 path = "src/lib.rs"
 
 [dependencies]
+shared-contracts = { path = "../../shared-contracts" }
 pdfium-render = { version = "0.9.3", features = ["image_025", "thread_safe"] }
 image = "0.25"
 serde = { version = "1.0", features = ["derive"] }

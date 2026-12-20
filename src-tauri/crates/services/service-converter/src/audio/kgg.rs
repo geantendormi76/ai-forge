@@ -32,7 +32,7 @@ pub fn derive_page_aes_key(seed: u32, master: &[u8; 16]) -> [u8; 16] {
     LittleEndian::write_u32(&mut buf[0x14..0x18], 0x546c4173);
 
     let mut hasher = Md5::new();
-    hasher.update(&buf);
+    hasher.update(buf);
     let digest = hasher.finalize();
     let mut key = [0u8; 16];
     key.copy_from_slice(&digest);
@@ -48,7 +48,7 @@ pub fn derive_page_aes_iv(mut seed: u32) -> [u8; 16] {
     }
 
     let mut hasher = Md5::new();
-    hasher.update(&iv_buf);
+    hasher.update(iv_buf);
     let digest = hasher.finalize();
     let mut iv = [0u8; 16];
     iv.copy_from_slice(&digest);
@@ -58,7 +58,7 @@ pub fn derive_page_aes_iv(mut seed: u32) -> [u8; 16] {
 pub fn aes_128_cbc_decrypt(data: &mut [u8], key: &[u8; 16], iv: &[u8; 16]) {
     let cipher = Aes128::new(GenericArray::from_slice(key));
     let mut prev_block = *iv;
-    for chunk in data.chunks_exact_mut(16) {
+    for chunk in data.as_chunks_mut::<16>().0 {
         let mut current_cipher = [0u8; 16];
         current_cipher.copy_from_slice(chunk);
         let block = GenericArray::from_mut_slice(chunk);
@@ -84,7 +84,7 @@ pub fn decrypt_pc_database(buffer: &mut [u8]) -> Result<(), String> {
     if buffer.len() >= SQLITE_HEADER.len() && &buffer[0..SQLITE_HEADER.len()] == SQLITE_HEADER {
         return Ok(()); // 已经是未加密明文
     }
-    if buffer.is_empty() || buffer.len() % DB_PAGE_SIZE != 0 {
+    if buffer.is_empty() || !buffer.len().is_multiple_of(DB_PAGE_SIZE) {
         return Err("酷狗数据库大小不合法（非 1024 字节整数倍）".into());
     }
 
@@ -107,7 +107,7 @@ pub fn decrypt_pc_database(buffer: &mut [u8]) -> Result<(), String> {
     let iv1 = derive_page_aes_iv(1);
     aes_128_cbc_decrypt(&mut first_page[0x10..], &key1, &iv1);
 
-    if &first_page[0x10..0x18] != &expected_hdr {
+    if first_page[0x10..0x18] != expected_hdr {
         return Err("酷狗数据库第 1 页完整性校验失败".into());
     }
 

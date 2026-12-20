@@ -1,4 +1,7 @@
 use serde::{Deserialize, Serialize};
+use shared_contracts::{
+    external::{path_fallback_command, resolve_ffprobe_binary, spawn_failure_message, FFPROBE_FILE},
+};
 use std::path::{Path, PathBuf};
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -6,16 +9,13 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 /// 视频字幕分类形态：纯音频 ASR 识别流 / 内嵌软字幕流
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum SubtitleSourceKind {
+    #[default]
     RawAudio,
     EmbeddedSoftStream,
 }
 
-impl Default for SubtitleSourceKind {
-    fn default() -> Self {
-        Self::RawAudio
-    }
-}
 
 /// 内嵌软字幕轨道元数据描述
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -44,18 +44,9 @@ pub struct VideoProbeResult {
 pub struct VideoProbeService;
 
 impl VideoProbeService {
+    /// ffprobe 寻址：与 ffmpeg 共用同一套规则（真身在 `shared_contracts::external`）。
     fn resolve_ffprobe_bin() -> PathBuf {
-        let candidates = [
-            PathBuf::from(r"C:\dev\ai-forge\src-tauri\bin\ffprobe-x86_64-pc-windows-msvc.exe"),
-            PathBuf::from(r"C:\dev\ai-forge\src-tauri\bin\ffprobe.exe"),
-            PathBuf::from(r"C:\dev\ai-forge\src-tauri\bin\ffmpeg.exe"),
-        ];
-        for c in candidates {
-            if c.exists() {
-                return c;
-            }
-        }
-        PathBuf::from("ffprobe")
+        resolve_ffprobe_binary().unwrap_or_else(|| path_fallback_command(FFPROBE_FILE))
     }
 
     pub fn parse_probe_json(val: &serde_json::Value, video_path: &Path, elapsed_ms: f64) -> VideoProbeResult {
@@ -147,30 +138,22 @@ impl VideoProbeService {
             .output()
             .await;
 
-        let json_val = match output {
-            Ok(out) if out.status.success() => {
-                let json_str = String::from_utf8_lossy(&out.stdout);
-                serde_json::from_str::<serde_json::Value>(&json_str).ok()
-            }
-            _ => None,
-        };
+        // 探针是后续调度的唯一事实来源：启动失败或输出不可解析时必须显式报错，
+        // 绝不编造 1920x1080 / has_audio=true 之类的假结果往下游传。
+        let out = output.map_err(|e| spawn_failure_message(FFPROBE_FILE, &e))?;
+        if !out.status.success() {
+            return Err(format!(
+                "ffprobe 探测失败（退出码 {:?}）: {}",
+                out.status.code(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+
+        let json_str = String::from_utf8_lossy(&out.stdout);
+        let val = serde_json::from_str::<serde_json::Value>(&json_str)
+            .map_err(|e| format!("ffprobe 输出无法解析为 JSON: {e}"))?;
 
         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-
-        if let Some(val) = json_val {
-            Ok(Self::parse_probe_json(&val, video_path, elapsed_ms))
-        } else {
-            Ok(VideoProbeResult {
-                video_path: video_path.to_string_lossy().to_string(),
-                duration_sec: 0.0,
-                width: 1920,
-                height: 1080,
-                has_audio: true,
-                audio_streams_count: 1,
-                soft_tracks: Vec::new(),
-                recommended_mode: SubtitleSourceKind::RawAudio,
-                elapsed_ms,
-            })
-        }
+        Ok(Self::parse_probe_json(&val, video_path, elapsed_ms))
     }
 }

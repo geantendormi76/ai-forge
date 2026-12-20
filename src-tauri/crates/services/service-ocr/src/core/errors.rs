@@ -1,4 +1,4 @@
-use core_onnx_infer::OrtInferError;
+use app_ort::OrtInferError;
 use thiserror::Error;
 
 #[derive(Debug, Error)]

@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-core-security = { path = "../core-security" }
+shared-contracts = { path = "../shared-contracts" }
 tokio = { version = "1.38", features = ["full"] }
 reqwest = { version = "0.12", features = ["stream"] }
 futures-util = "0.3"

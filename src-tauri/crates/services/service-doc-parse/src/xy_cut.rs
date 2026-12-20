@@ -109,8 +109,8 @@ fn 计算投影(所有框: &[[i32; 4]], 当前索引集: &[usize], 轴: usize) -
         let 框 = &所有框[idx];
         let 起点 = (框[轴] - 最小值).max(0) as usize;
         let 终点 = (框[轴 + 2] - 最小值).max(0) as usize;
-        for i in 起点..终点.min(跨度) {
-            投影数组[i] += 1;
+        for 投影槽 in 投影数组.iter_mut().take(终点.min(跨度)).skip(起点) {
+            *投影槽 += 1;
         }
     }
     (投影数组, 最小值)
@@ -163,7 +163,7 @@ fn 递归执行_切割(
     主轴排序索引.sort_by_key(|&idx| 所有框[idx][主轴]);
     let (主轴投影, 主轴偏移) = 计算投影(所有框, &主轴排序索引, 主轴);
     if let Some((起点集, 终点集)) = 寻找切割区间(&主轴投影, 最小间距) {
-        for (起点, 终点) in 起点集.into_iter().zip(终点集.into_iter()) {
+        for (起点, 终点) in 起点集.into_iter().zip(终点集) {
             let 物理起点 = 起点 as i32 + 主轴偏移;
             let 物理终点 = 终点 as i32 + 主轴偏移;
             let mut 子块索引集 = Vec::new();
@@ -181,7 +181,7 @@ fn 递归执行_切割(
     次轴排序索引.sort_by_key(|&idx| 所有框[idx][次轴]);
     let (次轴投影, 次轴偏移) = 计算投影(所有框, &次轴排序索引, 次轴);
     if let Some((起点集, 终点集)) = 寻找切割区间(&次轴投影, 最小间距) {
-        for (起点, 终点) in 起点集.into_iter().zip(终点集.into_iter()) {
+        for (起点, 终点) in 起点集.into_iter().zip(终点集) {
             let 物理起点 = 起点 as i32 + 次轴偏移;
             let 物理终点 = 终点 as i32 + 次轴偏移;
             let mut 子块索引集 = Vec::new();

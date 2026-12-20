@@ -85,21 +85,11 @@ pub struct UpscaleResult {
 pub struct UpscaleService;
 
 impl UpscaleService {
-    /// 统一从 core-models-download 的三级自愈底座寻址 RealESRGAN 模型
+    /// 统一从 core-models-download 的寻址底座定位 RealESRGAN 模型
     pub fn resolve_default_model_path() -> PathBuf {
-        let base_dir = ModelManager::resolve_models_base_dir();
-        let target = base_dir.join("service-upscale").join("RealESRGAN_x4plus.onnx");
-        if target.exists() {
-            return target;
-        }
-
-        // 备用兜底检查开发工作区
-        let fallback = PathBuf::from(r"C:\dev\ai-forge\models\service-upscale\RealESRGAN_x4plus.onnx");
-        if fallback.exists() {
-            return fallback;
-        }
-
-        target
+        ModelManager::resolve_models_base_dir()
+            .join("service-upscale")
+            .join("RealESRGAN_x4plus.onnx")
     }
 
     pub async fn run_upscale<F>(

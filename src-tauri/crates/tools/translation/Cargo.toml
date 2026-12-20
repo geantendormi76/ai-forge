@@ -16,6 +16,5 @@ thiserror = "2"
 image = "0.25"
 base64 = "0.22"
 shared-contracts = { path = "../../shared-contracts" }
-service-translation = { path = "../../services/service-translation" }
 service-ocr = { path = "../../services/service-ocr" }
 core-models-download = { path = "../../core-models-download" }

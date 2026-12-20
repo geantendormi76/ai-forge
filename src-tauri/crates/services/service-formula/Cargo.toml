@@ -9,7 +9,7 @@ path = "src/lib.rs"
 
 [dependencies]
 shared-contracts = { path = "../../shared-contracts" }
-core-onnx-infer = { path = "../../core-onnx-infer" }
+app-ort = { path = "../../app-ort" }
 tokenizers = { version = "0.19", default-features = false, features = ["onig"] }
 ndarray = "0.15"
 serde = { version = "1.0", features = ["derive"] }

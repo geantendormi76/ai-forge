@@ -1,10 +1,7 @@
 pub mod logging;
 
 use core_models_download::{DependencyItem, DependencyProgressPayload, ModelManager};
-use core_security::{
-    gatekeeper::{Gatekeeper, QuotaStatus},
-    DeviceFingerprint, PortableEngine,
-};
+use core_security::{gatekeeper::{Gatekeeper, QuotaStatus}, PortableEngine};
 use format_converter::{service::FormatConvertService, FormatConvertResult, FormatConvertTask};
 use pdf_parse::service::{PdfParseResult, PdfParseService};
 use shared_contracts::VramTokenGuard;
@@ -63,7 +60,7 @@ fn is_portable() -> bool {
 ///
 /// 优先级：环境变量 `ORT_DYLIB_PATH` → exe 目录 / `exe/bin` / `exe/resources`
 /// → 便携模式 `Data/bin` → `%LOCALAPPDATA%\紫电AI\Data\bin`；
-/// 全部未命中时返回 `None`，交给 `core_onnx_infer::init_runtime(None)` 做祖先回溯兜底。
+/// 全部未命中时返回 `None`，交给 `app_ort::init_runtime(None)` 做祖先回溯兜底。
 fn resolve_app_ort_dylib() -> Option<PathBuf> {
     if let Ok(raw) = std::env::var("ORT_DYLIB_PATH") {
         if !raw.is_empty() {
@@ -112,7 +109,7 @@ fn resolve_app_ort_dylib() -> Option<PathBuf> {
 /// 缺库 / 无模型时仍要让 UI 诊断面板能打开并提示用户。
 fn init_onnx_runtime() {
     let explicit = resolve_app_ort_dylib();
-    match core_onnx_infer::init_runtime(explicit.as_deref()) {
+    match app_ort::init_runtime(explicit.as_deref()) {
         Ok(handle) => {
             let info = handle.info();
             tracing::info!(
@@ -166,7 +163,7 @@ fn get_diagnostic_report() -> Result<String, String> {
     lines.push(format!("• 模型物理基准区: {}", clean_path_str(&base_dir)));
     let cuda_runtime = ModelManager::resolve_cuda_runtime_dir();
     lines.push(format!("• CUDA 动态库目录: {}", clean_path_str(&cuda_runtime)));
-    match core_onnx_infer::runtime_info() {
+    match app_ort::runtime_info() {
         Some(info) => {
             let dylib = info
                 .dylib_path
@@ -368,13 +365,8 @@ fn cancel_current_task(state: State<'_, AppState>) -> Result<bool, String> {
 
 #[tauri::command]
 fn get_hardware_fingerprint() -> Result<String, String> {
-    let secret = "ai-forge-commercial-secret-2026";
-    DeviceFingerprint::new()
-        .add_cpu_info()
-        .add_mac_address()
-        .add_system_info()
-        .generate(secret)
-        .map_err(|e| e.to_string())
+    // 指纹盐值只在 core-security 里定义一份：两处各写一遍会让前端与后端算出不同指纹
+    Gatekeeper::get_device_fingerprint()
 }
 
 #[tauri::command]
@@ -398,7 +390,9 @@ pub fn run() {
     let _ = std::fs::create_dir_all(&output_dir);
 
     let app_state = AppState {
-        vram_guard: Arc::new(VramTokenGuard::default_rtx3060()),
+        // 并发预算由实测探测决定：探测不到可用 CUDA 就收敛到保守预算，
+        // 不再默认假定每台机器都是 RTX 3060 12G。
+        vram_guard: Arc::new(VramTokenGuard::for_desktop_auto(app_ort::probe_cuda().usable)),
         output_dir,
         cancel_token: Arc::new(AtomicBool::new(false)),
     };

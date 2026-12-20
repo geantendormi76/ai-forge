@@ -109,7 +109,16 @@ async function handleDeductQuota(request, env) {
 
     const timestampStr = request.headers.get("X-Timestamp");
     const signatureHex = request.headers.get("X-Signature");
-    const secret = env.RELAY_SECRET || "ai-forge-commercial-secret-2026";
+
+    // 绝不使用仓内硬兜底密钥：没有 RELAY_SECRET 就是配置错误，必须显式 500，
+    // 否则任何人拿仓内可见的字符串就能伪造签名扣自己的额度。
+    if (!env.RELAY_SECRET) {
+      return new Response(
+        JSON.stringify({ success: false, error: "Server misconfigured: RELAY_SECRET is not set" }),
+        { status: 500, headers: CORS_HEADERS }
+      );
+    }
+    const secret = env.RELAY_SECRET;
 
     if (!timestampStr || !signatureHex) {
       return new Response(JSON.stringify({ success: false, error: "Missing HMAC headers" }), { status: 401, headers: CORS_HEADERS });

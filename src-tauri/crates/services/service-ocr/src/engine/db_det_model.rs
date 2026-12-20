@@ -1,5 +1,5 @@
 use crate::core::errors::OCRError;
-use crate::core::inference::OrtInfer;
+use crate::core::inference::{open_session_auto, OrtInfer};
 use crate::models::text_region::BoundingBox;
 use crate::processors::{ColorOrder, DBPostProcess, DBPostProcessConfig, DetResizeForTest, NormalizeImage, TensorLayout};
 use image::DynamicImage;
@@ -16,7 +16,7 @@ pub struct DBDetModel {
 impl DBDetModel {
     pub fn new(model_path: &Path, config: Option<DBPostProcessConfig>) -> Result<Self, OCRError> {
         // 未指定强制设备：走硬件自适应（有 RTX 用 CUDA，普通笔记本落 CPU）。
-        let infer = OrtInfer::new_auto(model_path)?;
+        let infer = open_session_auto(model_path)?;
         let resizer = DetResizeForTest::new(None, None, None, None, None, None, None);
         let normalizer = NormalizeImage::with_color_order(
             Some(1.0 / 255.0),

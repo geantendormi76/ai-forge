@@ -9,7 +9,6 @@ import {
 
 const USAGE_STORAGE_KEY = "zidian_tool_usage_counts";
 const DEFAULT_INITIAL_COUNTS: Record<string, number> = {
-  agent: 20,
   trans: 14,
   upscale: 12,
   asr: 10,
@@ -18,7 +17,7 @@ const DEFAULT_INITIAL_COUNTS: Record<string, number> = {
 };
 
 export const useUIStore = defineStore("ui", () => {
-  const currentView = ref<"home" | "agent" | "format" | "pdf" | "asr" | "upscale" | "trans">("home");
+  const currentView = ref<"home" | "format" | "pdf" | "asr" | "upscale" | "trans">("home");
   const showRadar = ref(false);
   const radarMode = ref<"global" | "local">("global");
   const toast消息 = ref<string | null>(null);
@@ -52,11 +51,11 @@ export const useUIStore = defineStore("ui", () => {
   };
 
   const navigateToTool = async (
-    toolId: "home" | "agent" | "format" | "pdf" | "asr" | "upscale" | "trans",
+    toolId: "home" | "format" | "pdf" | "asr" | "upscale" | "trans",
     onReady?: () => void
   ) => {
     recordToolUsage(toolId);
-    if (toolId === "home" || toolId === "agent") {
+    if (toolId === "home") {
       currentView.value = toolId;
       onReady?.();
       return;

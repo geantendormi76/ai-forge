@@ -339,7 +339,7 @@ impl TableStructureDecode {
 
         let cells = grid_infos
             .into_iter()
-            .zip(cell_boxes.into_iter())
+            .zip(cell_boxes)
             .map(|(grid, bbox)| TableCellPredict { grid, bbox })
             .collect();
 

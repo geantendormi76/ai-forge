@@ -26,3 +26,23 @@ CREATE TABLE IF NOT EXISTS quota_logs (
 -- 3. 性能优化索引
 CREATE INDEX IF NOT EXISTS idx_devices_fingerprint ON devices(device_fingerprint);
 CREATE INDEX IF NOT EXISTS idx_logs_fingerprint_date ON quota_logs(device_fingerprint, created_at);
+
+-- 4. 客户端遥测事件表
+-- auth_worker.js 的 handleTelemetryReport 一直在 INSERT 本表，但 schema 从来没声明过它：
+-- 结果是 D1 上线即报 "no such table: telemetry_events"，遥测全部静默丢失。
+CREATE TABLE IF NOT EXISTS telemetry_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_fingerprint TEXT NOT NULL,               -- 硬件指纹 (匿名上报时为 'anonymous')
+    tool_name TEXT NOT NULL,                        -- 工具名 (缺省 'unknown')
+    elapsed_ms INTEGER NOT NULL DEFAULT 0,          -- 端到端耗时 (毫秒)
+    success INTEGER NOT NULL DEFAULT 1,             -- 1=成功 / 0=失败 (worker 写入的是整数)
+    error_message TEXT,                             -- 失败原因 (成功时为 NULL)
+    client_version TEXT,                            -- 客户端版本 (来自 CARGO_PKG_VERSION)
+    client_ip TEXT,                                 -- 边缘节点看到的客户端 IP
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 5. 遥测查询索引 (按设备/工具/版本三个维度聚合)
+CREATE INDEX IF NOT EXISTS idx_telemetry_fingerprint_time ON telemetry_events(device_fingerprint, created_at);
+CREATE INDEX IF NOT EXISTS idx_telemetry_tool_time ON telemetry_events(tool_name, created_at);
+CREATE INDEX IF NOT EXISTS idx_telemetry_client_version ON telemetry_events(client_version);

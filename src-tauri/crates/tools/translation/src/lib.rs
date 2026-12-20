@@ -3,13 +3,17 @@
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use shared_contracts::{TaskWeight, VramTokenGuard};
-use service_translation::{PureTranslationRequest, TranslationProgressCallback, TranslationService};
+use shared_contracts::{
+    run_translation_worker, PureTranslationRequest, TaskWeight, VramTokenGuard,
+};
 use service_ocr::OcrService;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
+
+/// 对外公开名保持历史不变：进度回调类型已下沉到 shared-contracts（进程边界契约）。
+pub use shared_contracts::TranslateProgressCallback as TranslationProgressCallback;
 
 /// 翻译风格枚举 (兼容保留)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,6 +148,7 @@ impl TranslationTool {
         let req = PureTranslationRequest {
             texts: formatted_prompts,
             target_lang: Some(task.target_lang.clone()),
+            model_path: None,
         };
 
         let wrapped_cb: TranslationProgressCallback = Arc::new(move |current, total, msg| {
@@ -159,7 +164,8 @@ impl TranslationTool {
             }
         });
 
-        let resp = TranslationService::run_translation_pipeline_with_progress(req, Some(wrapped_cb))
+        // 🛡️ 进程隔离：翻译在 ai-forge-translate-worker 子进程内推理，主程序零 llama-cpp 链接
+        let resp = run_translation_worker(req, cancel_token.clone(), Some(wrapped_cb))
             .await
             .map_err(|e| {
                 log::error!("🚨 [离线高精翻译] 推理执行异常: {}", e);

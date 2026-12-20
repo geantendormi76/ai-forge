@@ -12,13 +12,18 @@ pub use service::FormulaService;
 mod tests {
     use super::*;
     use image::open;
+    use shared_contracts::paths::{resolve_test_data_dir, resolve_test_output_dir};
     use std::fs;
-    use std::path::PathBuf;
 
     #[test]
     fn test_formula_pipeline_real_images() {
-        let fixture_dir = PathBuf::from(r"C:\dev\ai-forge\test\fixtures\service-formula");
-        let output_dir = PathBuf::from(r"C:\dev\ai-forge\test\outs\service-formula");
+        // 夹具目录只由 AI_FORGE_TEST_DATA_DIR 显式给出：没夹具就显式跳过，不写死开发机路径
+        let Some(fixture_dir) = resolve_test_data_dir() else {
+            println!("⚠️ [跳过] 未设置 AI_FORGE_TEST_DATA_DIR，无公式打靶夹具可用");
+            return;
+        };
+        let fixture_dir = fixture_dir.join("fixtures").join("service-formula");
+        let output_dir = resolve_test_output_dir("service-formula");
         let _ = fs::create_dir_all(&output_dir);
 
         println!("\n=== 🚀 [service-formula] 纯血 ONNX 4 图打靶压测启动 ===");

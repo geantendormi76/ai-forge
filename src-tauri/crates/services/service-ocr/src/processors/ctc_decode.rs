@@ -37,12 +37,13 @@ impl CTCLabelDecode {
         let mut prev_idx = self.blank_index;
 
         for (i, &idx) in sequence_idx.iter().enumerate() {
-            if idx != self.blank_index && idx != prev_idx {
-                if let Some(&ch) = self.character_dict.get(idx) {
-                    text.push(ch);
-                    if i < sequence_prob.len() {
-                        filtered_prob.push(sequence_prob[i]);
-                    }
+            if idx != self.blank_index
+                && idx != prev_idx
+                && let Some(&ch) = self.character_dict.get(idx)
+            {
+                text.push(ch);
+                if i < sequence_prob.len() {
+                    filtered_prob.push(sequence_prob[i]);
                 }
             }
             prev_idx = idx;

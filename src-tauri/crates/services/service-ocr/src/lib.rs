@@ -17,17 +17,17 @@ pub use utils::read_character_dict;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+    use shared_contracts::paths::{resolve_test_data_dir, resolve_test_output_dir};
     use std::time::Instant;
 
-    fn resolve_test_image_path() -> PathBuf {
+    fn resolve_test_image_path() -> Option<std::path::PathBuf> {
+        let test_root = resolve_test_data_dir()?;
+        let fixtures = test_root.join("fixtures");
         let candidates = [
-            PathBuf::from(r"C:\dev\ai-forge\test\fixtures\service-ocr.png"),
-            PathBuf::from(r"C:\dev\ai-forge\test\fixtures\ocr_test.png"),
+            fixtures.join("service-ocr.png"),
+            fixtures.join("ocr_test.png"),
         ];
-        candidates.into_iter().find(|p| p.exists()).unwrap_or_else(|| {
-            PathBuf::from(r"C:\dev\ai-forge\test\fixtures\service-ocr.png")
-        })
+        candidates.into_iter().find(|p| p.is_file())
     }
 
     #[test]
@@ -35,7 +35,13 @@ mod tests {
         let det_path = OcrService::resolve_default_det_model_path();
         let rec_path = OcrService::resolve_default_rec_model_path();
         let dict_path = OcrService::resolve_default_dict_path();
-        let img_path = resolve_test_image_path();
+        let img_path = match resolve_test_image_path() {
+            Some(path) => path,
+            None => {
+                println!("⚠️ [跳过打靶测试] 未设置 AI_FORGE_TEST_DATA_DIR 或夹具图片缺失");
+                return;
+            }
+        };
 
         if !det_path.exists() || !rec_path.exists() || !dict_path.exists() || !img_path.exists() {
             println!("⚠️ [跳过打靶测试] 默认物理模型/词表/测试图片文件不存在: det={:?}, rec={:?}, dict={:?}, img={:?}", det_path, rec_path, dict_path, img_path);
@@ -68,7 +74,7 @@ mod tests {
             println!("    [{:02}] [{:.2}]: {}", idx + 1, reg.score, reg.text);
         }
 
-        let outs_dir = PathBuf::from(r"C:\dev\ai-forge\test\outs\service-ocr");
+        let outs_dir = resolve_test_output_dir("service-ocr");
         let _ = std::fs::create_dir_all(&outs_dir);
 
         let out_json_path = outs_dir.join("ocr_result_default_small.json");
@@ -89,6 +95,6 @@ mod tests {
         println!("     - MD:   {:?}", out_md_path);
         println!("=======================================================\n");
 
-        assert!(regions.len() > 0, "识别文本行数不可为 0！");
+        assert!(!regions.is_empty(), "识别文本行数不可为 0！");
     }
 }

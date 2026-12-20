@@ -5,40 +5,33 @@ use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::params::LlamaModelParams;
 use llama_cpp_2::model::{LlamaChatMessage, LlamaModel};
 use llama_cpp_2::sampling::LlamaSampler;
-use serde::{Deserialize, Serialize};
+use shared_contracts::paths::resolve_models_base_dir;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PureTranslationRequest {
-    pub texts: Vec<String>,
-    pub target_lang: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PureTranslationResponse {
-    pub translations: Vec<String>,
-    pub elapsed_ms: f64,
-}
+// 🛡️ DTO 已下沉到 shared-contracts：主程序/工具 crate 经进程边界消费，不再链接本 crate
+pub use shared_contracts::{PureTranslationRequest, PureTranslationResponse};
 
 pub type TranslationProgressCallback = Arc<dyn Fn(usize, usize, &str) + Send + Sync + 'static>;
 
 pub struct TranslationService;
 
 impl TranslationService {
+    /// Hy-MT2 GGUF 寻址：统一从模型基准区拼子路径，零开发机绝对路径。
     fn resolve_model_path() -> PathBuf {
+        let base_dir = resolve_models_base_dir();
         let candidates = [
-            PathBuf::from(r"C:\dev\ai-forge\models\service-translation\Hy-MT2-1.8B-Q4.gguf"),
-            PathBuf::from(r"C:\dev\ai-toolkit\models\service-translation\Hy-MT2-1.8B-Q4.gguf"),
+            base_dir
+                .join("service-translation")
+                .join("Hy-MT2-1.8B-Q4.gguf"),
         ];
-        for candidate in candidates {
-            if candidate.exists() {
-                return candidate;
-            }
-        }
-        PathBuf::from(r"C:\dev\ai-forge\models\service-translation\Hy-MT2-1.8B-Q4.gguf")
+        let primary = candidates[0].clone();
+        candidates
+            .into_iter()
+            .find(|candidate| candidate.is_file())
+            .unwrap_or(primary)
     }
 
     fn translate_single_sentence(
@@ -144,7 +137,11 @@ impl TranslationService {
             });
         }
         let t0 = Instant::now();
-        let model_path = Self::resolve_model_path();
+        // 调用方可显式指定模型路径；缺省时仍走模型基准区统一寻址
+        let model_path = match req.model_path {
+            Some(path) => PathBuf::from(path),
+            None => Self::resolve_model_path(),
+        };
         if !model_path.exists() {
             return Err(format!("GGUF 翻译模型物理文件不存在: {:?}", model_path));
         }
@@ -189,8 +186,7 @@ impl TranslationService {
             Ok(translations)
         })
         .await
-        .map_err(|e| format!("Tokio 线程调度异常: {e}"))?
-        .map_err(|e| e)?;
+        .map_err(|e| format!("Tokio 线程调度异常: {e}"))??;
 
         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
         Ok(PureTranslationResponse {

@@ -39,8 +39,8 @@ pub fn normalize_latex(latex: &str) -> String {
         result = result.replace(r"} \ \ {", r"} \\ {");
     }
 
-    // 2. 清洗 BPE 专用标记
-    result = result.replace('Ġ', " ").replace(' ', " ");
+    // 2. 清洗 BPE 专用标记（'Ġ' 是空格占位符，普通空格无需再替换）
+    result = result.replace('Ġ', " ");
 
     // 3. 移除多余的中文 text 包裹与双引号
     result = CHINESE_TEXT_PATTERN.replace_all(&result, "$1").to_string();

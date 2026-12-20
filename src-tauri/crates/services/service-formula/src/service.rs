@@ -1,8 +1,9 @@
 use crate::contracts::{FormulaConfig, FormulaResult};
 use crate::postprocess::normalize_latex;
 use crate::preprocess::FormulaPreprocessor;
-use core_onnx_infer::{OrtInfer, OrtSessionConfig};
+use app_ort::{for_control_flow_config, parse_device_config, OrtInfer, OrtInferExt};
 use image::RgbImage;
+use shared_contracts::paths::resolve_models_base_dir;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
@@ -20,31 +21,38 @@ struct FormulaEngine {
 pub struct FormulaService;
 
 impl FormulaService {
+    /// 公式模型寻址：统一从模型基准区拼子路径，零开发机绝对路径。
     pub fn resolve_model_path() -> PathBuf {
+        let base_dir = resolve_models_base_dir();
         let candidates = [
-            PathBuf::from(r"C:\dev\ai-forge\models\service-formula\PP-FormulaNet-S.onnx"),
-            PathBuf::from(r"C:\dev\ai-forge\models\service-formula\model.onnx"),
-            PathBuf::from(r"C:\dev\ai-forge\models\tool-pdf-parse\PP-FormulaNet-S\model.onnx"),
+            base_dir.join("service-formula").join("PP-FormulaNet-S.onnx"),
+            base_dir.join("service-formula").join("model.onnx"),
+            base_dir
+                .join("tool-pdf-parse")
+                .join("PP-FormulaNet-S")
+                .join("model.onnx"),
         ];
-        for candidate in candidates {
-            if candidate.exists() {
-                return candidate;
-            }
-        }
-        PathBuf::from(r"C:\dev\ai-forge\models\service-formula\PP-FormulaNet-S.onnx")
+        let primary = candidates[0].clone();
+        candidates
+            .into_iter()
+            .find(|candidate| candidate.is_file())
+            .unwrap_or(primary)
     }
 
     pub fn resolve_tokenizer_path() -> PathBuf {
+        let base_dir = resolve_models_base_dir();
         let candidates = [
-            PathBuf::from(r"C:\dev\ai-forge\models\service-formula\tokenizer.json"),
-            PathBuf::from(r"C:\dev\ai-forge\models\tool-pdf-parse\PP-FormulaNet-S\tokenizer.json"),
+            base_dir.join("service-formula").join("tokenizer.json"),
+            base_dir
+                .join("tool-pdf-parse")
+                .join("PP-FormulaNet-S")
+                .join("tokenizer.json"),
         ];
-        for candidate in candidates {
-            if candidate.exists() {
-                return candidate;
-            }
-        }
-        PathBuf::from(r"C:\dev\ai-forge\models\service-formula\tokenizer.json")
+        let primary = candidates[0].clone();
+        candidates
+            .into_iter()
+            .find(|candidate| candidate.is_file())
+            .unwrap_or(primary)
     }
 
     fn extract_special_tokens(tokenizer: &Tokenizer) -> (i64, i64) {
@@ -89,10 +97,9 @@ impl FormulaService {
             let (sos_token_id, eos_token_id) = Self::extract_special_tokens(&tokenizer);
 
             let onnx_config = if let Some(dev) = device_override {
-                core_onnx_infer::parse_device_config(dev)
-                    .unwrap_or_else(|_| OrtSessionConfig::for_control_flow())
+                parse_device_config(dev).unwrap_or_else(|_| for_control_flow_config())
             } else {
-                OrtSessionConfig::for_control_flow()
+                for_control_flow_config()
             };
 
             let infer = OrtInfer::new_with_config(&model_path, onnx_config)
@@ -112,7 +119,7 @@ impl FormulaService {
 
         let cfg = config.unwrap_or_default();
         let preprocessor = FormulaPreprocessor::new(cfg);
-        let batch_tensor = preprocessor.preprocess_batch(&[image.clone()])?;
+        let batch_tensor = preprocessor.preprocess_batch(std::slice::from_ref(image))?;
 
         let token_ids_2d = engine
             .infer

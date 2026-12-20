@@ -10,38 +10,34 @@ pub use probe::{SubtitleSourceKind, SubtitleTrackInfo, VideoProbeResult, VideoPr
 
 use serde::{Deserialize, Serialize};
 use service_asr::{AsrOptions, AsrService};
-use service_translation::{PureTranslationRequest, TranslationService};
-use shared_contracts::{TaskWeight, VramTokenGuard};
+use shared_contracts::{
+    run_translation_worker, PureTranslationRequest, TaskWeight, TranslateProgressCallback,
+    VramTokenGuard,
+};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum DisplayMode {
+    #[default]
     Bilingual,
     TargetOnly,
     SourceOnly,
 }
 
-impl Default for DisplayMode {
-    fn default() -> Self {
-        Self::Bilingual
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum OutputMode {
+    #[default]
     SoftMkv,
     HardMp4Nvenc,
 }
 
-impl Default for OutputMode {
-    fn default() -> Self {
-        Self::SoftMkv
-    }
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GlossaryTerm {
@@ -135,20 +131,12 @@ impl VideoSubtitleTool {
         } else if options.subtitle_stream_index.is_some() {
             SubtitleSourceKind::EmbeddedSoftStream
         } else {
-            let probe_res = VideoProbeService::probe(video_path).await.unwrap_or_else(|_| {
-                VideoProbeResult {
-                    video_path: options.video_path.clone(),
-                    duration_sec: 0.0,
-                    width: 1920,
-                    height: 1080,
-                    has_audio: true,
-                    audio_streams_count: 1,
-                    soft_tracks: Vec::new(),
-                    recommended_mode: SubtitleSourceKind::RawAudio,
-                    elapsed_ms: 0.0,
-                }
-            });
-            probe_res.recommended_mode
+            // 探针是形态判定的唯一事实来源：ffprobe 缺失或输出不可解析时显式阻断，
+            // 绝不伪造 1920x1080 / has_audio=true 蒙混进下游调度。
+            VideoProbeService::probe(video_path)
+                .await
+                .map_err(|e| format!("视频多模态探针探测失败，无法自动判定字幕来源形态: {e}"))?
+                .recommended_mode
         };
 
         match resolved_mode {
@@ -182,19 +170,10 @@ impl VideoSubtitleTool {
             cb(10, 100, "正在抽离内嵌软字幕轨道...");
         }
 
-        let probe_res = VideoProbeService::probe(video_path).await.unwrap_or_else(|_| {
-            VideoProbeResult {
-                video_path: options.video_path.clone(),
-                duration_sec: 0.0,
-                width: 1920,
-                height: 1080,
-                has_audio: true,
-                audio_streams_count: 1,
-                soft_tracks: Vec::new(),
-                recommended_mode: SubtitleSourceKind::EmbeddedSoftStream,
-                elapsed_ms: 0.0,
-            }
-        });
+        // ASS 排版依赖探针给出的真实分辨率与轨道表，探测失败必须显式报错。
+        let probe_res = VideoProbeService::probe(video_path)
+            .await
+            .map_err(|e| format!("内嵌软字幕通道探针探测失败: {e}"))?;
 
         let stream_idx = if let Some(idx) = options.subtitle_stream_index {
             idx
@@ -218,10 +197,7 @@ impl VideoSubtitleTool {
         }
 
         let _vram_permit = if let Some(guard) = vram_guard {
-            match guard.acquire(TaskWeight::Light).await {
-                Ok(permit) => Some(permit),
-                Err(_) => None,
-            }
+            guard.acquire(TaskWeight::Light).await.ok()
         } else {
             None
         };
@@ -230,18 +206,20 @@ impl VideoSubtitleTool {
         let trans_req = PureTranslationRequest {
             texts: source_texts,
             target_lang: Some(options.target_lang.clone()),
+            model_path: None,
         };
 
         let prog_cb_clone = on_progress.clone();
-        let trans_progress: Option<service_translation::TranslationProgressCallback> = prog_cb_clone.map(|cb| {
+        let trans_progress: Option<TranslateProgressCallback> = prog_cb_clone.map(|cb| {
             Arc::new(move |cur: usize, total: usize, _msg: &str| {
                 let scaled_pct = 20 + ((cur as f64 / total as f64) * 60.0) as usize;
                 let msg = format!("Hy-MT2 神经翻译中 ({}/{})", cur, total);
                 cb(scaled_pct, 100, &msg);
-            }) as service_translation::TranslationProgressCallback
+            }) as TranslateProgressCallback
         });
 
-        let trans_res = TranslationService::run_translation_pipeline_with_progress(trans_req, trans_progress)
+        // 🛡️ 进程隔离：翻译在 ai-forge-translate-worker 子进程内推理
+        let trans_res = run_translation_worker(trans_req, Some(cancel_token.clone()), trans_progress)
             .await
             .map_err(|e| format!("Hy-MT2 神经翻译失败: {e}"))?;
 
@@ -359,25 +337,13 @@ impl VideoSubtitleTool {
         };
         let _ = tokio::fs::create_dir_all(&output_dir).await;
 
-        let probe_res = VideoProbeService::probe(video_path).await.unwrap_or_else(|_| {
-            VideoProbeResult {
-                video_path: options.video_path.clone(),
-                duration_sec: 0.0,
-                width: 1920,
-                height: 1080,
-                has_audio: true,
-                audio_streams_count: 1,
-                soft_tracks: Vec::new(),
-                recommended_mode: SubtitleSourceKind::RawAudio,
-                elapsed_ms: 0.0,
-            }
-        });
+        // ASS 胶囊排版需要真实画布尺寸，探测失败必须显式报错而非编造 1920x1080。
+        let probe_res = VideoProbeService::probe(video_path)
+            .await
+            .map_err(|e| format!("纯语音 ASR 通道探针探测失败: {e}"))?;
 
         let _vram_permit = if let Some(guard) = vram_guard {
-            match guard.acquire(TaskWeight::Heavy).await {
-                Ok(permit) => Some(permit),
-                Err(_) => None,
-            }
+            guard.acquire(TaskWeight::Heavy).await.ok()
         } else {
             None
         };
@@ -436,18 +402,20 @@ impl VideoSubtitleTool {
         let trans_req = PureTranslationRequest {
             texts: source_texts,
             target_lang: Some(options.target_lang.clone()),
+            model_path: None,
         };
 
         let prog_cb_for_trans = on_progress.clone();
-        let trans_progress: Option<service_translation::TranslationProgressCallback> = prog_cb_for_trans.map(|cb| {
+        let trans_progress: Option<TranslateProgressCallback> = prog_cb_for_trans.map(|cb| {
             Arc::new(move |cur: usize, total: usize, _msg: &str| {
                 let scaled_pct = 58 + ((cur as f64 / total as f64) * 28.0) as usize;
                 let msg = format!("Hy-MT2 神经翻译中 ({}/{})", cur, total);
                 cb(scaled_pct, 100, &msg);
-            }) as service_translation::TranslationProgressCallback
+            }) as TranslateProgressCallback
         });
 
-        let trans_res = TranslationService::run_translation_pipeline_with_progress(trans_req, trans_progress)
+        // 🛡️ 进程隔离：翻译在 ai-forge-translate-worker 子进程内推理
+        let trans_res = run_translation_worker(trans_req, Some(cancel_token.clone()), trans_progress)
             .await
             .map_err(|e| format!("Hy-MT2 1.8B 神经翻译流水线失败: {e}"))?;
 

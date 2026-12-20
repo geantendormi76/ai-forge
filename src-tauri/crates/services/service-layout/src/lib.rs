@@ -11,7 +11,7 @@ pub use service::LayoutService;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+    use shared_contracts::paths::{resolve_models_base_dir, resolve_test_data_dir};
 
     #[test]
     fn test_layout_preprocess_shape() {
@@ -25,8 +25,17 @@ mod tests {
 
     #[test]
     fn test_page1_real_layout_detection() {
-        let model_path = PathBuf::from(r"C:\dev\ai-forge\models\service-layout\PP-DocLayoutV3.onnx");
-        let img_path = PathBuf::from(r"C:\dev\ai-forge\test\outs\service-pdfium\page_1_300dpi.png");
+        let model_path = resolve_models_base_dir()
+            .join("service-layout")
+            .join("PP-DocLayoutV3.onnx");
+        let Some(test_root) = resolve_test_data_dir() else {
+            println!("⚠️ [跳过测试] 未设置 AI_FORGE_TEST_DATA_DIR，无真实版面夹具可用");
+            return;
+        };
+        let img_path = test_root
+            .join("outs")
+            .join("service-pdfium")
+            .join("page_1_300dpi.png");
 
         if !model_path.exists() || !img_path.exists() {
             println!("⚠️ [跳过测试] 未找到模型或第 1 页测试图像: {:?}, {:?}", model_path, img_path);

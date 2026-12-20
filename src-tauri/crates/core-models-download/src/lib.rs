@@ -1,6 +1,5 @@
 pub mod gguf_meta;
 
-use core_security::PortableEngine;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -56,103 +55,15 @@ pub struct DependencyProgressPayload {
 pub struct ModelManager;
 
 impl ModelManager {
+    /// 模型基准区寻址：真身在 [`shared_contracts::paths`]（全仓唯一一份规则）。
+    /// 这里保留 `ModelManager::` 门面，是为了不破坏既有调用方与公开 API。
     pub fn resolve_models_base_dir() -> PathBuf {
-        if let Some(portable_models) = PortableEngine::resolve_data_path("models") {
-            let _ = std::fs::create_dir_all(&portable_models);
-            return portable_models;
-        }
-
-        if Path::new("models").is_dir() {
-            if let Ok(abs) = Path::new("models").canonicalize() {
-                return abs;
-            }
-        }
-
-        if let Ok(exe_path) = std::env::current_exe() {
-            let mut current = exe_path.parent();
-            while let Some(p) = current {
-                let candidate = p.join("models");
-                if candidate.is_dir() {
-                    if let Ok(abs) = candidate.canonicalize() {
-                        return abs;
-                    }
-                }
-                current = p.parent();
-            }
-        }
-
-        if let Ok(local_appdata) = std::env::var("LOCALAPPDATA") {
-            let base = PathBuf::from(&local_appdata);
-            let modern_target = base.join("紫电AI").join("Data").join("models");
-            let legacy_target = base.join("ZiDianAI").join("models");
-
-            if legacy_target.is_dir() && !modern_target.exists() {
-                let _ = std::fs::create_dir_all(&modern_target);
-                if let Ok(entries) = std::fs::read_dir(&legacy_target) {
-                    for entry in entries.flatten() {
-                        let src = entry.path();
-                        let dst = modern_target.join(entry.file_name());
-                        let _ = std::fs::rename(&src, &dst);
-                    }
-                }
-                let _ = std::fs::remove_dir_all(base.join("ZiDianAI"));
-            }
-
-            let _ = std::fs::create_dir_all(&modern_target);
-            return modern_target;
-        }
-
-        let fallback = PathBuf::from("models");
-        let _ = std::fs::create_dir_all(&fallback);
-        fallback
+        shared_contracts::paths::resolve_models_base_dir()
     }
 
-    /// 🛡️ 纯血 CUDA 12 动态库目录智能寻址 (优先 C:\dev\bin\cuda12)
+    /// 🛡️ CUDA 12 动态库目录寻址：便携 → 工作目录 → exe 向上回溯 → `%LOCALAPPDATA%`。
     pub fn resolve_cuda_runtime_dir() -> PathBuf {
-        // 1. 便携模式
-        if let Some(portable_cuda) = PortableEngine::resolve_data_path("bin/cuda12") {
-            let _ = std::fs::create_dir_all(&portable_cuda);
-            return portable_cuda;
-        }
-
-        // 2. 全局公共共享开发库 (C:\dev\bin\cuda12)
-        let shared_dev = PathBuf::from(r"C:\dev\bin\cuda12");
-        if shared_dev.join("cublas64_12.dll").exists() {
-            return shared_dev;
-        }
-
-        // 3. 项目相对目录
-        if Path::new("bin").join("cuda12").join("cublas64_12.dll").exists() {
-            if let Ok(abs) = Path::new("bin").join("cuda12").canonicalize() {
-                return abs;
-            }
-        }
-
-        // 4. 当前运行程序目录逐级向上扫描
-        if let Ok(exe_path) = std::env::current_exe() {
-            let mut current = exe_path.parent();
-            while let Some(p) = current {
-                let candidate = p.join("bin").join("cuda12");
-                if candidate.join("cublas64_12.dll").exists() {
-                    if let Ok(abs) = candidate.canonicalize() {
-                        return abs;
-                    }
-                }
-                current = p.parent();
-            }
-        }
-
-        // 5. LocalAppData 安装目录
-        if let Ok(local_appdata) = std::env::var("LOCALAPPDATA") {
-            let base = PathBuf::from(&local_appdata);
-            let modern_target = base.join("紫电AI").join("Data").join("bin").join("cuda12");
-            let _ = std::fs::create_dir_all(&modern_target);
-            return modern_target;
-        }
-
-        let fallback = PathBuf::from("bin").join("cuda12");
-        let _ = std::fs::create_dir_all(&fallback);
-        fallback
+        shared_contracts::paths::resolve_cuda_runtime_dir()
     }
 
     pub fn format_bytes(bytes: u64) -> String {

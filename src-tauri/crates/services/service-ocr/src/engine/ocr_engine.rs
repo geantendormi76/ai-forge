@@ -59,7 +59,7 @@ impl OcrEngine {
             let crops_chunk: Vec<RgbImage> = chunk.iter().map(|(_, _, c)| c.clone()).collect();
             let batch_res = self.rec_model.recognize_crops_batch(&crops_chunk)?;
 
-            for (item, (text, score)) in chunk.iter().zip(batch_res.into_iter()) {
+            for (item, (text, score)) in chunk.iter().zip(batch_res) {
                 indexed_results.push((item.0, item.1.clone(), text, score));
             }
         }

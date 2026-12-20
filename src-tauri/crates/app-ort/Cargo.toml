@@ -1,0 +1,22 @@
+[package]
+name = "app-ort"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "app_ort"
+path = "src/lib.rs"
+
+# ai-forge 桌面端 ORT 适配层：`cuda` / `directml` 透传到 `vne-sdk` 的 `core-onnx-infer`，
+# 保持与仓内旧副本一致的开关语义（默认 CUDA）。
+[features]
+default = ["cuda"]
+cuda = ["core-onnx-infer/cuda"]
+directml = ["core-onnx-infer/directml"]
+
+[dependencies]
+# `core-onnx-infer` 的家在 `vne-sdk`（100% 只读）。该仓库已推送且与 origin/main 一致，
+# 因此走 git 依赖而非相对路径。
+core-onnx-infer = { git = "https://github.com/geantendormi76/vne-sdk.git", branch = "main", default-features = false }
+ndarray = "0.15"
+tracing = "0.1"

@@ -44,8 +44,8 @@ pub fn normalize_latex_formula(latex: &str) -> String {
         result = result.replace(r"} \ \ {", r"} \\ {");
     }
 
-    // 2. 清洗 BPE 专用标记
-    result = result.replace('Ġ', " ").replace(' ', " ");
+    // 2. 清洗 BPE 专用标记（'Ġ' 是空格占位符，普通空格无需再替换）
+    result = result.replace('Ġ', " ");
 
     // 3. 基础符号清洗与转义修复
     result = result.replace("\\_", "_");
@@ -80,18 +80,16 @@ pub fn normalize_latex_formula(latex: &str) -> String {
     result = result.replace(r"\boldsymbol{\tau}_c ^{* }", r"\boldsymbol{\tau}_c^*");
     result = result.replace(r"\ \boldsymbol{\tau}_c^*", r"\boldsymbol{\tau}_c^*");
 
-    // 6. 统一精准规整 argmax 宏
-    while result.contains("operatornamearg") {
-        result = result.replace(r"\mathop{{ operatornamearg r a } * * m{ m x } }", r"\mathop{\operatorname{arg}\operatorname*{max}}");
-        result = result.replace(r"\mathop{{operatornamearg r a } * * m{ m x } }", r"\mathop{\operatorname{arg}\operatorname*{max}}");
-        result = result.replace(r"\mathop{{ operatornamearg r a } ** m{ m x } }", r"\mathop{\operatorname{arg}\operatorname*{max}}");
-        result = result.replace(r"\mathop{{operatornamearg r a } ** m{ m x } }", r"\mathop{\operatorname{arg}\operatorname*{max}}");
-        result = result.replace(r"{ operatornamearg r a } * * m{ m x }", r"\operatorname{arg}\operatorname*{max}");
-        result = result.replace(r"{ operatornamearg r a } ** m{ m x }", r"\operatorname{arg}\operatorname*{max}");
-        result = result.replace(r"operatornamearg r a", r"\operatorname{arg}");
-        result = result.replace(r"operatornamearg", r"\operatorname{arg}");
-        break;
-    }
+    // 6. 统一精准规整 argmax 宏：这组替换由长到短依次收敛，
+    //    末条裸 `operatornamearg` 替换后不可能再残留该 token，因此顺序执行一次即可，无需循环。
+    result = result.replace(r"\mathop{{ operatornamearg r a } * * m{ m x } }", r"\mathop{\operatorname{arg}\operatorname*{max}}");
+    result = result.replace(r"\mathop{{operatornamearg r a } * * m{ m x } }", r"\mathop{\operatorname{arg}\operatorname*{max}}");
+    result = result.replace(r"\mathop{{ operatornamearg r a } ** m{ m x } }", r"\mathop{\operatorname{arg}\operatorname*{max}}");
+    result = result.replace(r"\mathop{{operatornamearg r a } ** m{ m x } }", r"\mathop{\operatorname{arg}\operatorname*{max}}");
+    result = result.replace(r"{ operatornamearg r a } * * m{ m x }", r"\operatorname{arg}\operatorname*{max}");
+    result = result.replace(r"{ operatornamearg r a } ** m{ m x }", r"\operatorname{arg}\operatorname*{max}");
+    result = result.replace(r"operatornamearg r a", r"\operatorname{arg}");
+    result = result.replace(r"operatornamearg", r"\operatorname{arg}");
     result = result.replace(r"\operatorname{arg}\operatorname{max}", r"\operatorname{arg}\operatorname*{max}");
     result = result.replace(r"\operatorname*{arg}\operatorname*{max}", r"\operatorname{arg}\operatorname*{max}");
 
@@ -309,8 +307,8 @@ pub fn join_ocr_texts(texts: &[(&BoundingBox, String)], same_line_tolerance: f32
                 if has_valid_container {
                     if let Some(last) = last_box {
                         let right_gap = c_x_max - last.x_max();
-                        let ends_with_non_break_punct = last_char.map_or(false, is_non_break_line_end_punctuation);
-                        let threshold = if last_char.map_or(false, |c| c.is_ascii_alphabetic()) {
+                        let ends_with_non_break_punct = last_char.is_some_and(is_non_break_line_end_punctuation);
+                        let threshold = if last_char.is_some_and(|c| c.is_ascii_alphabetic()) {
                             0.5
                         } else {
                             0.3

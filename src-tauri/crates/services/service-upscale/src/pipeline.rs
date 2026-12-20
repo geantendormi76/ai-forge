@@ -1,7 +1,7 @@
 use crate::processor::{RealESRGANPostprocessor, RealESRGANPreprocessor};
 use crate::tiling::compute_grid;
 use crate::{UpscaleConfig, UpscaleResult};
-use core_onnx_infer::OrtInfer;
+use app_ort::{open_session_auto, OrtInfer};
 use image::{imageops, DynamicImage, ImageBuffer, Rgb, RgbImage, Rgba, RgbaImage};
 use std::path::Path;
 use std::time::Instant;
@@ -14,13 +14,26 @@ pub struct RealESRGANModel {
 }
 
 impl RealESRGANModel {
+    /// 默认硬件自适应：探测不到 N 卡时显式落 CPU（普通笔记本不闪退）。
     pub fn new(model_path: &Path, scale: u32) -> Result<Self, String> {
-        let infer = OrtInfer::new(model_path, Some("cuda:0"))
-            .map_err(|e| format!("初始化 RealESRGAN ONNX 引擎失败: {e} ({:?})", model_path))?;
+        Self::with_device_override(model_path, scale, None)
+    }
+
+    /// 调用方显式传了设备覆盖就尊重覆盖；缺省则走硬件自适应。
+    pub fn with_device_override(
+        model_path: &Path,
+        scale: u32,
+        device_override: Option<&str>,
+    ) -> Result<Self, String> {
+        let infer = match device_override {
+            Some(device) => OrtInfer::new(model_path, Some(device)),
+            None => open_session_auto(model_path),
+        }
+        .map_err(|e| format!("初始化 RealESRGAN ONNX 引擎失败: {e} ({:?})", model_path))?;
         Ok(Self {
             infer,
             preprocessor: RealESRGANPreprocessor::default(),
-            postprocessor: RealESRGANPostprocessor::default(),
+            postprocessor: RealESRGANPostprocessor,
             scale,
         })
     }
@@ -74,8 +87,7 @@ impl UpscalePipeline {
         let max_in_side = img_w.max(img_h) as f32;
         let req_scale = config.target_scale;
         let actual_scale = if (max_in_side * req_scale) > config.max_output_side as f32 {
-            let capped = (config.max_output_side as f32 / max_in_side).max(1.0);
-            capped
+            (config.max_output_side as f32 / max_in_side).max(1.0)
         } else {
             req_scale
         };

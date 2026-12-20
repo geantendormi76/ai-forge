@@ -33,7 +33,7 @@
       "nsis"
     ],
     "resources": {
-      "../../bin/pdfium.dll": "."
+      "resources/bin/*": "bin/"
     },
     "publisher": "ZiDianAI",
     "shortDescription": "紫电 AI 桌面工坊 - 端侧全能 AI 生产力工具箱",

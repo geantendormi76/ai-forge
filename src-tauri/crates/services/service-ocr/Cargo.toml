@@ -9,12 +9,12 @@ path = "src/lib.rs"
 
 [features]
 default = []
-cuda = ["core-onnx-infer/cuda"]
+cuda = ["app-ort/cuda"]
 simd = []
 
 [dependencies]
 shared-contracts = { path = "../../shared-contracts" }
-core-onnx-infer = { path = "../../core-onnx-infer" }
+app-ort = { path = "../../app-ort" }
 ndarray = "0.15"
 image = "0.25"
 imageproc = "0.25"

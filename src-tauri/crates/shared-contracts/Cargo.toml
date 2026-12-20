@@ -4,8 +4,13 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+# 便携模式探测（`./Data` 重定向）是路径寻址的第一优先级，因此共享契约直接复用 core-security
 serde = { version = "1.0", features = ["derive"] }
-tokio = { version = "1.38", features = ["sync"] }
+serde_json = "1.0"
+core-security = { path = "../core-security" }
+tracing = "0.1"
+# process/io-util/time 供 run_translation_worker 驱动子进程 JSON 协议；macros 供 select! 取消轮询；sync 供 VramTokenGuard
+tokio = { version = "1.38", features = ["sync", "macros", "process", "io-util", "time"] }
 
 [dev-dependencies]
 tokio = { version = "1.38", features = ["macros", "rt-multi-thread"] }

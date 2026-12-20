@@ -47,9 +47,11 @@ impl PortableEngine {
         let marker_path = dir.join("portable");
         let data_dir = dir.join("Data");
 
-        if Self::is_valid_marker(&marker_path) {
-            Some(data_dir)
-        } else if marker_path.exists() && data_dir.exists() {
+        // 两种成立条件结论一致，写在一起避免两份同体分支走歧
+        let marked = Self::is_valid_marker(&marker_path);
+        let legacy_upgrade = marker_path.exists() && data_dir.exists();
+
+        if marked || legacy_upgrade {
             Some(data_dir)
         } else {
             None

@@ -1,6 +1,7 @@
 use image::DynamicImage;
 use pdfium_render::prelude::*;
 use serde::{Deserialize, Serialize};
+use shared_contracts::external::{expected_placement_hint, resolve_pdfium_dll, PDFIUM_FILE};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use thiserror::Error;
@@ -62,28 +63,13 @@ pub struct PdfiumEngine {
 }
 
 impl PdfiumEngine {
-    /// 自动寻找并绑定 pdfium.dll (优先全局共享 C:\dev\bin 与安装目录)
+    /// 自动寻找并绑定 `pdfium.dll`。
+    ///
+    /// 寻址规则收敛到 `shared_contracts::external`（全仓唯一一份）：环境变量
+    /// `PDFIUM_PATH` → 便携 `./Data/bin` → exe 目录 `{,bin/,resources/}` →
+    /// `%LOCALAPPDATA%\紫电AI\Data\bin`；均未命中时返回 `None`，由 [`init`] 落回系统默认。
     pub fn resolve_dll_path() -> Option<PathBuf> {
-        let mut candidates = vec![
-            PathBuf::from(r"C:\dev\bin\pdfium.dll"),
-            PathBuf::from(r"C:\dev\ai-forge\bin\pdfium.dll"),
-            PathBuf::from(r"C:\dev\ai-forge\src-tauri\bin\pdfium.dll"),
-            PathBuf::from(r"C:\dev\ai-forge\models\pdfium.dll"),
-            PathBuf::from("bin/pdfium.dll"),
-            PathBuf::from("../bin/pdfium.dll"),
-            PathBuf::from("pdfium.dll"),
-        ];
-
-        if let Ok(exe_path) = std::env::current_exe() {
-            if let Some(exe_dir) = exe_path.parent() {
-                candidates.push(exe_dir.join("pdfium.dll"));
-                candidates.push(exe_dir.join("bin").join("pdfium.dll"));
-                candidates.push(exe_dir.join("Data").join("bin").join("pdfium.dll"));
-                candidates.push(exe_dir.join("resources").join("bin").join("pdfium.dll"));
-            }
-        }
-
-        candidates.into_iter().find(|p| p.exists())
+        resolve_pdfium_dll()
     }
 
     pub fn init() -> PdfiumEngineResult<Self> {
@@ -95,7 +81,12 @@ impl PdfiumEngine {
             tracing::info!("🌐 [service-pdfium] 尝试绑定系统默认/环境变量 pdfium.dll");
             Pdfium::bind_to_system_library()
                 .or_else(|_| Pdfium::bind_to_library(Pdfium::pdfium_platform_library_name_at_path("./")))
-                .map_err(|e| PdfiumEngineError::InitFailed(format!("未找到 pdfium.dll: {e}")))?
+                .map_err(|e| {
+                    PdfiumEngineError::InitFailed(format!(
+                        "未找到 {PDFIUM_FILE}: {e}\n{}",
+                        expected_placement_hint(PDFIUM_FILE)
+                    ))
+                })?
         };
 
         let pdfium = Pdfium::new(bindings);
@@ -104,7 +95,9 @@ impl PdfiumEngine {
 
     pub fn global() -> PdfiumEngineResult<&'static Mutex<PdfiumEngine>> {
         let mutex = PDFIUM_INSTANCE.get_or_init(|| {
-            let engine = Self::init().expect("🚨 [service-pdfium] 绑定初始化失败，请确保 pdfium.dll 存在于 C:\\dev\\bin\\pdfium.dll 或安装目录");
+            let engine = Self::init().expect(
+                "🚨 [service-pdfium] 绑定初始化失败，请确保 pdfium.dll 位于 exe 目录 / exe/bin / exe/resources、便携 Data/bin，或 %LOCALAPPDATA%/紫电AI/Data/bin",
+            );
             Mutex::new(engine)
         });
         Ok(mutex)

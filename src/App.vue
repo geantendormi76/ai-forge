@@ -7,7 +7,6 @@ import DependencyGateModal from './components/modals/DependencyGateModal.vue';
 import AppUpdateModal from './components/modals/AppUpdateModal.vue';
 import QuotaModal from './components/modals/QuotaModal.vue';
 import HomeView from './views/HomeView.vue';
-import ChatAgent from './views/ChatAgent.vue';
 import Upscale48kView from './views/Upscale48kView.vue';
 import FormatConverterView from './views/FormatConverterView.vue';
 import PdfParseView from './views/PdfParseView.vue';
@@ -38,7 +37,6 @@ onMounted(() => {
     <!-- 1. 全景主工作区 -->
     <main class="absolute inset-0 w-full h-full overflow-hidden z-0">
       <HomeView v-if="ui.currentView === 'home'" />
-      <ChatAgent v-else-if="ui.currentView === 'agent'" />
       <TranslationView v-else-if="ui.currentView === 'trans'" />
       <Upscale48kView v-else-if="ui.currentView === 'upscale'" />
       <FormatConverterView v-else-if="ui.currentView === 'format'" />
@@ -79,8 +77,8 @@ onMounted(() => {
       </div>
     </div>
 
-    <!-- 3. 工具箱侧边栏（仅在非 Agent 独立工作台视图下渲染） -->
-    <Sidebar v-if="ui.currentView !== 'agent'" />
+    <!-- 3. 工具箱侧边栏（全局常驻） -->
+    <Sidebar />
 
     <!-- 4. 全局模态框 -->
     <DependencyGateModal />

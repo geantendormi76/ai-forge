@@ -6,7 +6,7 @@ use service_layout::LayoutService;
 use service_ocr::OcrService;
 use service_pdfium::{PdfCharInfo, PdfiumEngine};
 use service_table::recognize_table_crop;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use tracing::info;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,10 +194,12 @@ pub fn clean_katex_markdown(text: &str) -> String {
     let mut cleaned_lines = Vec::new();
     for line in lines {
         let trimmed = line.trim();
-        if (trimmed.starts_with("## (a)") || trimmed.starts_with("# (a)") || trimmed.starts_with("## (b)") || trimmed.starts_with("# (b)"))
-            && (trimmed.contains("Retrieval") || trimmed.contains("Case study") || trimmed.contains("Two types")) {
-            cleaned_lines.push(trimmed.trim_start_matches('#').trim());
-        } else if trimmed.starts_with("## tic ") || trimmed.starts_with("## [") || (trimmed.starts_with("## ") && trimmed.chars().nth(3).map_or(false, |c| c.is_ascii_lowercase())) {
+        // 两类断号标题的提权动作完全一致（剔掉前导 # 并 trim），合并为单一分支。
+        if ((trimmed.starts_with("## (a)") || trimmed.starts_with("# (a)") || trimmed.starts_with("## (b)") || trimmed.starts_with("# (b)"))
+            && (trimmed.contains("Retrieval") || trimmed.contains("Case study") || trimmed.contains("Two types")))
+            || trimmed.starts_with("## tic ") || trimmed.starts_with("## [")
+            || (trimmed.starts_with("## ") && trimmed.chars().nth(3).is_some_and(|c| c.is_ascii_lowercase()))
+        {
             cleaned_lines.push(trimmed.trim_start_matches('#').trim());
         } else {
             cleaned_lines.push(line);
@@ -387,10 +389,14 @@ impl UnifiedPipeline {
             return Err(format!("物理文件不存在: {:?}", pdf_path));
         }
 
-        let models_root = PathBuf::from(r"C:\dev\ai-forge\models");
-        let layout_model = models_root.join(r"service-layout\PP-DocLayoutV3.onnx");
-        let table_model = models_root.join(r"service-table\SLANet_plus.onnx");
-        let table_dict = models_root.join(r"service-table\table_structure_dict.txt");
+        let models_root = shared_contracts::paths::resolve_models_base_dir();
+        let layout_model = models_root
+            .join("service-layout")
+            .join("PP-DocLayoutV3.onnx");
+        let table_model = models_root.join("service-table").join("SLANet_plus.onnx");
+        let table_dict = models_root
+            .join("service-table")
+            .join("table_structure_dict.txt");
 
         let mut layout_svc = LayoutService::new(&layout_model, None, None)
             .map_err(|e| format!("加载 Layout 模型失败: {e}"))?;
@@ -639,14 +645,13 @@ impl UnifiedPipeline {
 
         let mut image_boxes: Vec<(usize, BoundingBox)> = Vec::new();
         for elem in &raw_elements {
-            if matches!(elem.label.to_lowercase().as_str(), "figure" | "image" | "illustration" | "chart" | "figure_image") {
-                if elem.bbox.len() >= 4 {
+            if matches!(elem.label.to_lowercase().as_str(), "figure" | "image" | "illustration" | "chart" | "figure_image")
+                && elem.bbox.len() >= 4 {
                     let p_idx = elem.page_index.unwrap_or(0);
                     let raw_box = BoundingBox::from_coords(elem.bbox[0], elem.bbox[1], elem.bbox[2], elem.bbox[3]);
                     let padded_box = apply_class_margin(&raw_box, &elem.label);
                     image_boxes.push((p_idx, padded_box));
                 }
-            }
         }
 
         let filtered_by_image: Vec<RawLayoutElement> = raw_elements
@@ -744,11 +749,10 @@ impl UnifiedPipeline {
 
                     if matches!(label.as_str(), "figure" | "image" | "illustration" | "chart" | "figure_image") {
                         page_fig_candidates.push((e_idx, bbox));
-                    } else if label == "figure_title" || label == "figure_caption" || txt.starts_with("Figure ") || txt.starts_with("Fig.") {
-                        if !txt.is_empty() {
+                    } else if (label == "figure_title" || label == "figure_caption" || txt.starts_with("Figure ") || txt.starts_with("Fig."))
+                        && !txt.is_empty() {
                             page_caption_candidates.push((e_idx, bbox, txt.to_string()));
                         }
-                    }
                 }
             }
 
@@ -820,7 +824,7 @@ impl UnifiedPipeline {
 
                 // 🛡️ 标题保镖：拦截所有以小写字母、引用方括号 [n] 或长篇文献开头的假大标题
                 let is_false_heading = trimmed_txt.starts_with(|c: char| c.is_ascii_lowercase())
-                    || (trimmed_txt.starts_with('[') && trimmed_txt.chars().nth(1).map_or(false, |c| c.is_ascii_digit()))
+                    || (trimmed_txt.starts_with('[') && trimmed_txt.chars().nth(1).is_some_and(|c| c.is_ascii_digit()))
                     || (trimmed_txt.len() > 150 && !trimmed_txt.starts_with("Abstract"))
                     || trimmed_txt.contains("[1]") || trimmed_txt.contains("[2]") || trimmed_txt.contains("[6]");
 

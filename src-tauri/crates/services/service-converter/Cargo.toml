@@ -8,6 +8,7 @@ name = "service_converter"
 path = "src/lib.rs"
 
 [dependencies]
+shared-contracts = { path = "../../shared-contracts" }
 aes = "0.8"
 cbc = "0.1"
 ecb = "0.1"

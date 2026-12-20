@@ -3,19 +3,10 @@
 use crate::config::{BoundingBox, 排序标签};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct DocumentMetadata {
     pub total_pages: usize,
     pub title: Option<String>,
-}
-
-impl Default for DocumentMetadata {
-    fn default() -> Self {
-        Self {
-            total_pages: 0,
-            title: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

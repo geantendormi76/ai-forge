@@ -2,6 +2,9 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use shared_contracts::{
+    external::{path_fallback_command, resolve_ffmpeg_binary, spawn_failure_message, FFMPEG_FILE},
+};
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
@@ -32,18 +35,11 @@ pub struct ParsedSrtSegment {
     pub text: String,
 }
 
+/// FFmpeg 寻址：与 ASR / 格式转换共用同一套规则（真身在 `shared_contracts::external`）。
+/// 优先级：`FFMPEG_PATH` → 便携 `./Data/bin` → exe 目录 `{,bin/,resources/}` →
+/// `%LOCALAPPDATA%\紫电AI\Data\bin`；均未命中时落回系统 `PATH`。
 pub fn resolve_ffmpeg_bin() -> PathBuf {
-    let candidates = [
-        PathBuf::from(r"C:\dev\ai-forge\src-tauri\bin\ffmpeg-x86_64-pc-windows-msvc.exe"),
-        PathBuf::from(r"C:\dev\ai-forge\src-tauri\bin\ffmpeg.exe"),
-        PathBuf::from(r"C:\dev\ai-toolkit\src-tauri\bin\ffmpeg-x86_64-pc-windows-msvc.exe"),
-    ];
-    for c in candidates {
-        if c.exists() {
-            return c;
-        }
-    }
-    PathBuf::from("ffmpeg")
+    resolve_ffmpeg_binary().unwrap_or_else(|| path_fallback_command(FFMPEG_FILE))
 }
 
 pub fn clean_acoustic_noise(text: &str) -> String {
@@ -192,12 +188,11 @@ pub fn split_long_segments_if_needed(segments: &[EngineSegment]) -> Vec<EngineSe
 
             for ch in tgt_clean.chars() {
                 buf.push(ch);
-                if sentence_puncts.contains(&ch) {
-                    if buf.chars().count() >= 12 {
+                if sentence_puncts.contains(&ch)
+                    && buf.chars().count() >= 12 {
                         clauses.push(buf.trim().to_string());
                         buf.clear();
                     }
-                }
             }
 
             if !buf.trim().is_empty() {
@@ -661,7 +656,7 @@ pub async fn extract_audio_from_video(video_path: &Path, out_wav_path: &Path) ->
         .stderr(Stdio::null())
         .status()
         .await
-        .map_err(|e| format!("调起 FFmpeg 提取音频失败: {e}"))?;
+        .map_err(|e| spawn_failure_message(FFMPEG_FILE, &e))?;
 
     if status.success() && out_wav_path.exists() {
         Ok(())
@@ -686,7 +681,7 @@ pub async fn extract_subtitle_stream(video_path: &Path, stream_index: usize, out
         .stderr(Stdio::null())
         .status()
         .await
-        .map_err(|e| format!("调起 FFmpeg 抽离字幕流失败: {e}"))?;
+        .map_err(|e| spawn_failure_message(FFMPEG_FILE, &e))?;
 
     if !status.success() || !out_sub_path.exists() {
         return Err(format!("FFmpeg 抽离字幕流 (index {}) 失败", stream_index));
@@ -720,7 +715,7 @@ pub async fn mux_soft_subtitles(video_path: &Path, ass_path: &Path, out_mkv_path
         .stderr(Stdio::null())
         .status()
         .await
-        .map_err(|e| format!("调起 FFmpeg 混流 MKV 失败: {e}"))?;
+        .map_err(|e| spawn_failure_message(FFMPEG_FILE, &e))?;
 
     if status.success() && out_mkv_path.exists() {
         Ok(())
@@ -776,7 +771,7 @@ pub async fn burn_hard_subtitles_nvenc(video_path: &Path, ass_path: &Path, out_m
         .stderr(Stdio::null())
         .status()
         .await
-        .map_err(|e| format!("CPU 兜底压制启动失败: {e}"))?;
+        .map_err(|e| spawn_failure_message(FFMPEG_FILE, &e))?;
 
     if status_cpu.success() && out_mp4_path.exists() {
         Ok(())

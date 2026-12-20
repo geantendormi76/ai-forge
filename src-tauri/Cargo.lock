@@ -48,8 +48,8 @@ dependencies = [
 name = "ai-forge"
 version = "0.1.0"
 dependencies = [
+ "app-ort",
  "core-models-download",
- "core-onnx-infer",
  "core-security",
  "format-converter",
  "image",
@@ -65,7 +65,6 @@ dependencies = [
  "service-ocr",
  "service-pdfium",
  "service-table",
- "service-translation",
  "service-upscale",
  "shared-contracts",
  "tauri",
@@ -150,6 +149,15 @@ name = "anyhow"
 version = "1.0.104"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
+
+[[package]]
+name = "app-ort"
+version = "0.1.0"
+dependencies = [
+ "core-onnx-infer",
+ "ndarray 0.15.6",
+ "tracing",
+]
 
 [[package]]
 name = "approx"
@@ -906,13 +914,13 @@ dependencies = [
 name = "core-models-download"
 version = "0.1.0"
 dependencies = [
- "core-security",
  "futures-util",
  "hex",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
  "sha2",
+ "shared-contracts",
  "thiserror 1.0.69",
  "tokio",
  "tracing",
@@ -922,6 +930,7 @@ dependencies = [
 [[package]]
 name = "core-onnx-infer"
 version = "0.1.0"
+source = "git+https://github.com/geantendormi76/vne-sdk.git?branch=main#70a51d0b3d28d0e84d01ccea522de106a8e6061a"
 dependencies = [
  "ndarray 0.15.6",
  "ort",
@@ -3836,7 +3845,6 @@ version = "2.0.0-rc.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "37c87aa7a90b7ff3e0fe36cccd475df8d67f15f07f4d6c370c4b38464232813c"
 dependencies = [
- "half",
  "libloading 0.9.0",
  "ndarray 0.17.2",
  "ort-sys",
@@ -5175,6 +5183,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "shared-contracts",
  "thiserror 2.0.20",
  "tokio",
  "tracing",
@@ -5193,6 +5202,7 @@ dependencies = [
  "service-ocr",
  "service-pdfium",
  "service-table",
+ "shared-contracts",
  "thiserror 2.0.20",
  "tracing",
 ]
@@ -5202,7 +5212,7 @@ name = "service-formula"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "core-onnx-infer",
+ "app-ort",
  "image",
  "ndarray 0.15.6",
  "regex",
@@ -5219,7 +5229,7 @@ dependencies = [
 name = "service-layout"
 version = "0.1.0"
 dependencies = [
- "core-onnx-infer",
+ "app-ort",
  "image",
  "ndarray 0.15.6",
  "rayon",
@@ -5235,8 +5245,8 @@ name = "service-ocr"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "app-ort",
  "clipper2-rust",
- "core-onnx-infer",
  "image",
  "imageproc",
  "ndarray 0.15.6",
@@ -5257,6 +5267,7 @@ dependencies = [
  "pdfium-render",
  "serde",
  "serde_json",
+ "shared-contracts",
  "thiserror 2.0.20",
  "tracing",
 ]
@@ -5265,11 +5276,12 @@ dependencies = [
 name = "service-table"
 version = "0.1.0"
 dependencies = [
- "core-onnx-infer",
+ "app-ort",
  "image",
  "ndarray 0.15.6",
  "serde",
  "serde_json",
+ "shared-contracts",
  "thiserror 2.0.20",
  "tracing",
 ]
@@ -5287,14 +5299,15 @@ dependencies = [
  "thiserror 2.0.20",
  "tokio",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
 name = "service-upscale"
 version = "0.1.0"
 dependencies = [
+ "app-ort",
  "core-models-download",
- "core-onnx-infer",
  "fast_image_resize",
  "image",
  "log",
@@ -5342,8 +5355,11 @@ dependencies = [
 name = "shared-contracts"
 version = "0.1.0"
 dependencies = [
+ "core-security",
  "serde",
+ "serde_json",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -6610,7 +6626,6 @@ dependencies = [
  "serde",
  "serde_json",
  "service-ocr",
- "service-translation",
  "shared-contracts",
  "thiserror 2.0.20",
  "tokio",
@@ -6864,7 +6879,6 @@ dependencies = [
  "serde",
  "serde_json",
  "service-asr",
- "service-translation",
  "shared-contracts",
  "thiserror 2.0.20",
  "tokio",

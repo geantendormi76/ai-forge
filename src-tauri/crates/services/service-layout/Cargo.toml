@@ -9,7 +9,7 @@ path = "src/lib.rs"
 
 [dependencies]
 shared-contracts = { path = "../../shared-contracts" }
-core-onnx-infer = { path = "../../core-onnx-infer" }
+app-ort = { path = "../../app-ort" }
 ndarray = "0.15"
 image = "0.25"
 rayon = "1.10"

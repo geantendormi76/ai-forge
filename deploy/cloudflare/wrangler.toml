@@ -1,4 +1,4 @@
-name = "ai-toolkit-relay"
+name = "zidian-auth-worker"
 main = "auth_worker.js"
 compatibility_date = "2024-09-23"
 
@@ -7,5 +7,7 @@ binding = "DB"
 database_name = "zidian-db"
 database_id = "ab86d430-c3c9-4b16-934a-717aa4024fea"
 
-[vars]
-RELAY_SECRET = "ai-forge-commercial-secret-2026"
+# 🔒 安全红线：RELAY_SECRET 属于凭据，严禁写进本文件（会随仓库泄露）。
+# 部署前由运维注入 Worker Secret：
+#   wrangler secret put RELAY_SECRET
+# Worker 侧通过 env.RELAY_SECRET 读取，本地开发请用 .dev.vars（已在 .gitignore 中）。

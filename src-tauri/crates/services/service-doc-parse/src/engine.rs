@@ -7,6 +7,7 @@ use service_formula::FormulaService;
 use service_layout::LayoutService;
 use service_ocr::OcrService;
 use service_table::recognize_table_crop;
+use shared_contracts::paths::resolve_models_base_dir;
 use std::path::PathBuf;
 
 pub struct DocParseEngine {
@@ -20,15 +21,19 @@ impl DocParseEngine {
         }
     }
 
+    /// 默认模型根目录：走全仓统一寻址底座，零开发机绝对路径。
     pub fn default_engine() -> Self {
-        Self::new(r"C:\dev\ai-forge\models")
+        Self::new(resolve_models_base_dir())
     }
 
     pub fn parse_image_ast(&mut self, img: &DynamicImage, page_index: usize) -> Result<(DocumentNode, String), String> {
         let rgb_img = img.to_rgb8();
         let (img_w, img_h) = (img.width() as f32, img.height() as f32);
 
-        let layout_model_path = self.models_root.join(r"service-layout\PP-DocLayoutV3.onnx");
+        let layout_model_path = self
+            .models_root
+            .join("service-layout")
+            .join("PP-DocLayoutV3.onnx");
         let mut raw_regions = Vec::new();
 
         if layout_model_path.exists() {
@@ -47,8 +52,14 @@ impl DocParseEngine {
             raw_regions.push(("text".to_string(), BoundingBox::from_coords(0.0, 0.0, img_w, img_h), 1.0));
         }
 
-        let table_model = self.models_root.join(r"service-table\SLANet_plus.onnx");
-        let table_dict = self.models_root.join(r"service-table\table_structure_dict.txt");
+        let table_model = self
+            .models_root
+            .join("service-table")
+            .join("SLANet_plus.onnx");
+        let table_dict = self
+            .models_root
+            .join("service-table")
+            .join("table_structure_dict.txt");
 
         let ocr_lines = if let Ok(mut ocr_engine) = OcrService::default_engine() {
             ocr_engine.process_image(img.clone()).unwrap_or_default()

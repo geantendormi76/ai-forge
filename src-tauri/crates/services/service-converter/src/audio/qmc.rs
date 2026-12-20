@@ -64,7 +64,7 @@ impl TeaCipher {
 }
 
 pub fn decrypt_tencent_tea(in_buf: &[u8], key: &[u8; 16]) -> Option<Vec<u8>> {
-    if in_buf.len() % 8 != 0 || in_buf.len() < 16 {
+    if !in_buf.len().is_multiple_of(8) || in_buf.len() < 16 {
         return None;
     }
 
@@ -134,11 +134,11 @@ impl Qmc2Map {
     pub fn new(key: &[u8]) -> Self {
         let n = key.len();
         let mut key_map = [0u8; QMC_MAP_KEY_SIZE];
-        for i in 0..QMC_MAP_KEY_SIZE {
+        for (i, slot) in key_map.iter_mut().enumerate() {
             let j = (i * i + QMC_MAP_INDEX_OFFSET) % n;
             let shift = (j + 4) % 8;
             let b = key[j];
-            key_map[i] = ((b << shift) | (b >> shift)) & 0xff;
+            *slot = (b << shift) | (b >> shift);
         }
         Self { key_map }
     }
@@ -185,8 +185,8 @@ fn qmc2_segment_key(key_hash: u32, segment_id: usize, seed: u8) -> usize {
 fn rc4_keystream(key: &[u8], len: usize) -> Vec<u8> {
     let n = key.len();
     let mut s = vec![0u8; n];
-    for i in 0..n {
-        s[i] = i as u8;
+    for (i, slot) in s.iter_mut().enumerate().take(n) {
+        *slot = i as u8;
     }
     let mut j = 0;
     for i in 0..n {
@@ -196,11 +196,11 @@ fn rc4_keystream(key: &[u8], len: usize) -> Vec<u8> {
     let mut out = vec![0u8; len];
     let mut a = 0;
     let mut b = 0;
-    for k in 0..len {
+    for slot in out.iter_mut().take(len) {
         a = (a + 1) % n;
         b = (b + s[a] as usize) % n;
         s.swap(a, b);
-        out[k] = s[(s[a] as usize + s[b] as usize) % n];
+        *slot = s[(s[a] as usize + s[b] as usize) % n];
     }
     out
 }
@@ -228,9 +228,9 @@ impl Qmc2Rc4 {
 
         if offset < QMC_FIRST_SEGMENT {
             let process_len = (data.len()).min(QMC_FIRST_SEGMENT - offset);
-            for i in 0..process_len {
+            for byte in data.iter_mut().take(process_len) {
                 let idx = qmc2_segment_key(self.hash, offset, self.key[offset % n]) % n;
-                data[i] ^= self.key[idx];
+                *byte ^= self.key[idx];
                 offset += 1;
             }
             pos = process_len;

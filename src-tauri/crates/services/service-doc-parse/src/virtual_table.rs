@@ -185,10 +185,14 @@ fn kmeans_maxdist_init(points: &[(f32, f32)], k: usize) -> Vec<(f32, f32)> {
     centers
 }
 
+/// 表格结构产物：行级 HTML 片段 + 每个单元格对应的 (行, 列) 网格坐标。
+/// 抽成类型别名而不是内联嵌套元组，是为了让调用方签名保持可读。
+pub type HtmlTableStructure = (Vec<String>, Vec<(usize, CellGridInfo)>);
+
 pub fn table_cells_to_html_structure(
     cell_bboxes: &[BoundingBox],
     tolerance: f32,
-) -> Option<(Vec<String>, Vec<(usize, CellGridInfo)>)> {
+) -> Option<HtmlTableStructure> {
     if cell_bboxes.is_empty() {
         return None;
     }
