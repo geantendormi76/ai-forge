@@ -94,6 +94,11 @@ impl FormulaService {
 
         // 控制流类模型（含 if/loop 子图）必须走 CPU 分区；显式设备串解析失败即显式报错，
         // 不做静默回退。
+        //
+        // 实测裁决（工单 #10B 任务 1.3，RTX 3060 / 驱动 CUDA 13.1 / PP-FormulaNet-S）：
+        // CUDA:0 会话可建图但推理中位 2209 ms vs CPU 54 ms（慢 ≈40×），且输出序列
+        // 不一致（[1,1026] vs CPU [1,9]，控制流子图在 CUDA EP 下行为漂移）。
+        // 故默认通道保持纯 CPU；复现命令见 tests/formula_cuda_probe.rs。
         let onnx_config = if let Some(dev) = device_override {
             parse_device_config(dev)
                 .map_err(|e| format!("设备串 '{dev}' 解析失败: {e}"))?
