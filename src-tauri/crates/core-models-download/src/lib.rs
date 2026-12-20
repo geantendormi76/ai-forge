@@ -19,6 +19,8 @@ pub enum ModelError {
     Io(#[from] std::io::Error),
     #[error("哈希校验不匹配: 期望 {expected}, 实际得到 {actual}")]
     HashMismatch { expected: String, actual: String },
+    #[error("ZIP 压缩包异常: {0}")]
+    Zip(#[from] zip::result::ZipError),
     #[error("下载已由用户取消")]
     Cancelled,
     #[error("HTTP 状态码异常: {0}")]
@@ -38,6 +40,9 @@ pub struct DependencyItem {
     pub sha256: String,
     pub download_urls: Vec<String>,
     pub is_ready: bool,
+    /// 该依赖是「下载后解压进 bin 目录」的压缩包（如 cuda12-ort-pack）而非单文件。
+    #[serde(default)]
+    pub unpack_to_bin: bool,
 }
 
 /// 下载进度实时推送载荷
@@ -263,6 +268,196 @@ impl ModelManager {
 
         Err(last_error.unwrap_or(ModelError::DownloadFailed))
     }
+
+    /// 下载 `.zip` 加速包并安全解压进 `archive_target_dir`（目录由应用统一决定，
+    /// 不写死盘符）：复用断点续传下载 + sha256 校验，校验通过后才解压，
+    /// 解压成功后删除临时 zip 包。
+    pub async fn download_and_extract_zip_pack<F>(
+        archive_target_dir: &Path,
+        item: &DependencyItem,
+        cancel_token: Arc<AtomicBool>,
+        on_progress: F,
+    ) -> Result<(), ModelError>
+    where
+        F: Fn(u64, u64, &str) + Send + Sync + 'static,
+    {
+        fs::create_dir_all(archive_target_dir).await?;
+        let zip_path = archive_target_dir.join(&item.relative_path);
+
+        let on_progress = Arc::new(on_progress);
+
+        // 下载阶段：断点续传 + sha256 校验（校验失败删除 .part 并返回 HashMismatch）。
+        let download_cb = {
+            let cb = on_progress.clone();
+            move |downloaded: u64, total: u64, phase: &str| cb(downloaded, total, phase)
+        };
+        Self::download_dependency_file(&zip_path, item, cancel_token.clone(), download_cb).await?;
+
+        // 解压是阻塞 IO/CPU：进 spawn_blocking，进度以 phase = "extracting" 实时推送。
+        let zip_for_task = zip_path.clone();
+        let target = archive_target_dir.to_path_buf();
+        let extract_cb = on_progress.clone();
+        tokio::task::spawn_blocking(move || {
+            extract_zip_safely(&zip_for_task, &target, &move |done, total| {
+                extract_cb(done, total, "extracting")
+            })
+        })
+        .await
+        .map_err(|err| {
+            ModelError::Io(std::io::Error::new(
+                std::io::ErrorKind::Other,
+                format!("解压任务异常: {err}"),
+            ))
+        })??;
+
+        // 解压成功后删除临时 zip 包（绝不把数 GB 的压缩包留在磁盘上）。
+        let _ = fs::remove_file(&zip_path).await;
+        Ok(())
+    }
+}
+
+/// 安全解压 `.zip` 到 `target_dir`（同步函数，调用方负责 `spawn_blocking` 包装）。
+///
+/// Zip Slip 防线：只采纳 `entry.enclosed_name()`；无法安全归位的条目（如 `../` 路径
+/// 穿越）显式 `warn` 后跳过，目录条目一律跳过，绝不静默落盘到目标目录之外。
+pub fn extract_zip_safely(
+    archive_path: &Path,
+    target_dir: &Path,
+    on_progress: &dyn Fn(u64, u64),
+) -> Result<(), ModelError> {
+    let file = std::fs::File::open(archive_path)?;
+    let mut archive = zip::ZipArchive::new(file)?;
+
+    let mut total_bytes: u64 = 0;
+    for index in 0..archive.len() {
+        if let Ok(entry) = archive.by_index(index) {
+            if entry.is_file() && entry.enclosed_name().is_some() {
+                total_bytes += entry.size();
+            }
+        }
+    }
+
+    std::fs::create_dir_all(target_dir)?;
+    let mut done_bytes: u64 = 0;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index)?;
+        let Some(relative) = entry.enclosed_name() else {
+            tracing::warn!("跳过危险 ZIP 条目（Zip Slip 防线）: {}", entry.name());
+            continue;
+        };
+        if entry.is_dir() {
+            continue;
+        }
+        let out_path = target_dir.join(relative);
+        if let Some(parent) = out_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut out_file = std::fs::File::create(&out_path)?;
+        let copied = std::io::copy(&mut entry, &mut out_file)?;
+        done_bytes += copied;
+        on_progress(done_bytes, total_bytes);
+    }
+    on_progress(total_bytes, total_bytes);
+    Ok(())
+}
+
+/// cuda12-ort-pack 依赖规格。
+///
+/// `size_bytes` / `sha256` 是工单 #10B 任务 3 用 `scripts/pack_cuda_runtime.ps1`
+/// 对真实 DLL 集实测打包得出的值（严禁编造）；编译期可用环境变量
+/// `AI_FORGE_CUDA_PACK_URL` / `AI_FORGE_CUDA_PACK_SHA256` / `AI_FORGE_CUDA_PACK_SIZE` 覆盖。
+pub fn get_cuda_pack_item() -> DependencyItem {
+    let url = option_env!("AI_FORGE_CUDA_PACK_URL")
+        .unwrap_or("https://assets.geantendormi.top/runtime/cuda12-ort-pack.zip");
+    let sha256 = option_env!("AI_FORGE_CUDA_PACK_SHA256").unwrap_or(
+        "5f9db5249bff090543650f088b1508b71a1b36575c5c878083ffb3d6ee3e88a8",
+    );
+    let size_bytes: u64 = option_env!("AI_FORGE_CUDA_PACK_SIZE")
+        .and_then(|raw| raw.trim().parse().ok())
+        .unwrap_or(1_838_754_847);
+
+    DependencyItem {
+        id: "cuda12-ort-pack".to_string(),
+        name: "CUDA 12 GPU 加速引擎包（onnxruntime + cuBLAS/cuDNN）".to_string(),
+        relative_path: "cuda12-ort-pack.zip".to_string(),
+        size_bytes,
+        size_formatted: ModelManager::format_bytes(size_bytes),
+        sha256: sha256.to_string(),
+        download_urls: vec![url.to_string()],
+        is_ready: false,
+        unpack_to_bin: true,
+    }
+}
+
+#[cfg(test)]
+mod zip_extraction_tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "ai_forge_zip_test_{}_{}", tag, std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn make_zip(path: &Path, entries: &[(&str, &[u8])]) {
+        let file = std::fs::File::create(path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        for (name, data) in entries {
+            writer.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+            writer.write_all(data).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+
+    fn read_file(path: &Path) -> Vec<u8> {
+        let mut buf = Vec::new();
+        std::fs::File::open(path).unwrap().read_to_end(&mut buf).unwrap();
+        buf
+    }
+
+    #[test]
+    fn extracts_normal_zip_into_target_dir() {
+        let root = temp_dir("normal");
+        let archive = root.join("pack.zip");
+        let target = root.join("bin");
+        make_zip(&archive, &[("onnxruntime.dll", b"ORT"), ("cuda12/cudart64_12.dll", b"CUDART")]);
+
+        let progress = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let cb = progress.clone();
+        extract_zip_safely(&archive, &target, &move |done, _total| {
+            cb.store(done, std::sync::atomic::Ordering::SeqCst);
+        })
+        .expect("正常 zip 解压失败");
+
+        assert_eq!(&read_file(&target.join("onnxruntime.dll")), b"ORT");
+        assert_eq!(&read_file(&target.join("cuda12/cudart64_12.dll")), b"CUDART");
+        assert!(progress.load(std::sync::atomic::Ordering::SeqCst) > 0, "进度必须被推送");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn blocks_zip_slip_entry() {
+        let root = temp_dir("zipslip");
+        let archive = root.join("evil.zip");
+        let target = root.join("bin");
+        make_zip(
+            &archive,
+            &[("../evil.txt", b"pwned"), ("ok.txt", b"safe")],
+        );
+
+        extract_zip_safely(&archive, &target, &|_, _| {}).expect("合法条目解压失败");
+
+        assert!(target.join("ok.txt").is_file(), "合法条目必须落地");
+        assert!(
+            !root.join("evil.txt").is_file(),
+            "Zip Slip：../evil.txt 绝不允许落到目标目录之外"
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
 }
 
 fn get_tool_manifest_specs(tool_id: &str) -> Vec<DependencyItem> {
@@ -278,6 +473,7 @@ fn get_tool_manifest_specs(tool_id: &str) -> Vec<DependencyItem> {
                 download_urls: vec![
                     "https://assets.geantendormi.top/models/service-upscale/RealESRGAN_x4plus.onnx".to_string(),
                 ],
+                unpack_to_bin: false,
                 is_ready: false,
             },
         ],
@@ -292,6 +488,7 @@ fn get_tool_manifest_specs(tool_id: &str) -> Vec<DependencyItem> {
                 download_urls: vec![
                     "https://assets.geantendormi.top/models/service-asr/MOSS-Transcribe-Diarize-Q5_K_M.gguf".to_string(),
                 ],
+                unpack_to_bin: false,
                 is_ready: false,
             },
             // 源码实证：video-subtitle 两条流水线（软字幕直通/纯语音 ASR）都无条件
@@ -306,6 +503,7 @@ fn get_tool_manifest_specs(tool_id: &str) -> Vec<DependencyItem> {
                 download_urls: vec![
                     "https://assets.geantendormi.top/models/service-translation/Hy-MT2-1.8B-Q4.gguf".to_string(),
                 ],
+                unpack_to_bin: false,
                 is_ready: false,
             },
         ],
@@ -320,6 +518,7 @@ fn get_tool_manifest_specs(tool_id: &str) -> Vec<DependencyItem> {
                 download_urls: vec![
                     "https://assets.geantendormi.top/models/service-translation/Hy-MT2-1.8B-Q4.gguf".to_string(),
                 ],
+                unpack_to_bin: false,
                 is_ready: false,
             },
             // 源码实证：TranslationTool::execute_image_ocr（图片翻译/剪贴板截图翻译）
@@ -334,6 +533,7 @@ fn get_tool_manifest_specs(tool_id: &str) -> Vec<DependencyItem> {
                 download_urls: vec![
                     "https://assets.geantendormi.top/models/service-ocr/PP-OCRv6_small/pp-ocrv6_small_det.onnx".to_string(),
                 ],
+                unpack_to_bin: false,
                 is_ready: false,
             },
             DependencyItem {
@@ -346,6 +546,7 @@ fn get_tool_manifest_specs(tool_id: &str) -> Vec<DependencyItem> {
                 download_urls: vec![
                     "https://assets.geantendormi.top/models/service-ocr/PP-OCRv6_small/pp-ocrv6_small_rec.onnx".to_string(),
                 ],
+                unpack_to_bin: false,
                 is_ready: false,
             },
             DependencyItem {
@@ -358,6 +559,7 @@ fn get_tool_manifest_specs(tool_id: &str) -> Vec<DependencyItem> {
                 download_urls: vec![
                     "https://assets.geantendormi.top/models/service-ocr/PP-OCRv6_small/ppocrv6_dict.txt".to_string(),
                 ],
+                unpack_to_bin: false,
                 is_ready: false,
             },
         ],
@@ -372,6 +574,7 @@ fn get_tool_manifest_specs(tool_id: &str) -> Vec<DependencyItem> {
                 download_urls: vec![
                     "https://assets.geantendormi.top/models/service-layout/PP-DocLayoutV3.onnx".to_string(),
                 ],
+                unpack_to_bin: false,
                 is_ready: false,
             },
             DependencyItem {
@@ -384,6 +587,7 @@ fn get_tool_manifest_specs(tool_id: &str) -> Vec<DependencyItem> {
                 download_urls: vec![
                     "https://assets.geantendormi.top/models/service-formula/PP-FormulaNet-S.onnx".to_string(),
                 ],
+                unpack_to_bin: false,
                 is_ready: false,
             },
             DependencyItem {
@@ -396,6 +600,7 @@ fn get_tool_manifest_specs(tool_id: &str) -> Vec<DependencyItem> {
                 download_urls: vec![
                     "https://assets.geantendormi.top/models/service-ocr/PP-OCRv6_small/pp-ocrv6_small_det.onnx".to_string(),
                 ],
+                unpack_to_bin: false,
                 is_ready: false,
             },
             DependencyItem {
@@ -408,6 +613,7 @@ fn get_tool_manifest_specs(tool_id: &str) -> Vec<DependencyItem> {
                 download_urls: vec![
                     "https://assets.geantendormi.top/models/service-ocr/PP-OCRv6_small/pp-ocrv6_small_rec.onnx".to_string(),
                 ],
+                unpack_to_bin: false,
                 is_ready: false,
             },
             DependencyItem {
@@ -420,6 +626,7 @@ fn get_tool_manifest_specs(tool_id: &str) -> Vec<DependencyItem> {
                 download_urls: vec![
                     "https://assets.geantendormi.top/models/service-table/SLANet_plus.onnx".to_string(),
                 ],
+                unpack_to_bin: false,
                 is_ready: false,
             },
             // 运行时实证读取的辅助文件：词表 / tokenizer 缺失会让对应服务直接报错，
@@ -434,6 +641,7 @@ fn get_tool_manifest_specs(tool_id: &str) -> Vec<DependencyItem> {
                 download_urls: vec![
                     "https://assets.geantendormi.top/models/service-ocr/PP-OCRv6_small/ppocrv6_dict.txt".to_string(),
                 ],
+                unpack_to_bin: false,
                 is_ready: false,
             },
             DependencyItem {
@@ -446,6 +654,7 @@ fn get_tool_manifest_specs(tool_id: &str) -> Vec<DependencyItem> {
                 download_urls: vec![
                     "https://assets.geantendormi.top/models/service-formula/tokenizer.json".to_string(),
                 ],
+                unpack_to_bin: false,
                 is_ready: false,
             },
             DependencyItem {
@@ -458,6 +667,7 @@ fn get_tool_manifest_specs(tool_id: &str) -> Vec<DependencyItem> {
                 download_urls: vec![
                     "https://assets.geantendormi.top/models/service-table/table_structure_dict.txt".to_string(),
                 ],
+                unpack_to_bin: false,
                 is_ready: false,
             },
         ],
