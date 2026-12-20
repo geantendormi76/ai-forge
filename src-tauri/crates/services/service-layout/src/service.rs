@@ -18,8 +18,12 @@ impl LayoutService {
         device_override: Option<&str>,
         config: Option<LayoutConfig>,
     ) -> Result<Self, String> {
-        let infer = OrtInfer::new(model_path, device_override)
-            .map_err(|e| format!("加载 PP-DocLayout ONNX 模型失败 ({:?}): {e}", model_path))?;
+        // 调用方显式给了设备串就尊重它；没给则走硬件自适应（普通笔记本自动落 CPU）。
+        let infer = match device_override {
+            Some(device) => OrtInfer::new(model_path, Some(device)),
+            None => OrtInfer::new_auto(model_path),
+        }
+        .map_err(|e| format!("加载 PP-DocLayout ONNX 模型失败 ({:?}): {e}", model_path))?;
 
         let config = config.unwrap_or_default();
         Ok(Self {
@@ -30,7 +34,7 @@ impl LayoutService {
     }
 
     pub fn input_names(&self) -> Vec<String> {
-        self.infer.input_names()
+        self.infer.input_names().to_vec()
     }
 
     pub fn with_target_size(mut self, width: u32, height: u32) -> Self {

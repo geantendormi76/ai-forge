@@ -1,8 +1,5 @@
-pub mod agent;
-pub mod agent_bridge;
 pub mod logging;
 
-use agent::model_hub::{GgufModelHub, GgufModelInfo};
 use core_models_download::{DependencyItem, DependencyProgressPayload, ModelManager};
 use core_security::{
     gatekeeper::{Gatekeeper, QuotaStatus},
@@ -33,10 +30,6 @@ pub struct AppState {
     pub cancel_token: Arc<AtomicBool>,
 }
 
-pub struct AgentSessionManager {
-    pub bridge: tokio::sync::Mutex<Option<agent_bridge::AgentBridge>>,
-}
-
 fn clean_path_str(p: &Path) -> String {
     p.to_string_lossy()
         .trim_start_matches(r"\\?\")
@@ -64,6 +57,77 @@ pub fn resolve_log_dir_path() -> PathBuf {
 #[tauri::command]
 fn is_portable() -> bool {
     PortableEngine::is_portable()
+}
+
+/// 探测应用自带的 `onnxruntime.dll`（不写死任何开发机绝对路径）。
+///
+/// 优先级：环境变量 `ORT_DYLIB_PATH` → exe 目录 / `exe/bin` / `exe/resources`
+/// → 便携模式 `Data/bin` → `%LOCALAPPDATA%\紫电AI\Data\bin`；
+/// 全部未命中时返回 `None`，交给 `core_onnx_infer::init_runtime(None)` 做祖先回溯兜底。
+fn resolve_app_ort_dylib() -> Option<PathBuf> {
+    if let Ok(raw) = std::env::var("ORT_DYLIB_PATH") {
+        if !raw.is_empty() {
+            let candidate = PathBuf::from(raw);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            for candidate in [
+                exe_dir.join("onnxruntime.dll"),
+                exe_dir.join("bin").join("onnxruntime.dll"),
+                exe_dir.join("resources").join("onnxruntime.dll"),
+            ] {
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+
+    if let Some(portable) = PortableEngine::resolve_data_path("bin/onnxruntime.dll") {
+        if portable.is_file() {
+            return Some(portable);
+        }
+    }
+
+    if let Ok(local_appdata) = std::env::var("LOCALAPPDATA") {
+        let candidate = PathBuf::from(&local_appdata)
+            .join("紫电AI")
+            .join("Data")
+            .join("bin")
+            .join("onnxruntime.dll");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+
+    None
+}
+
+/// 初始化进程级 ORT 运行时。**不 panic 阻断主窗口**：
+/// 缺库 / 无模型时仍要让 UI 诊断面板能打开并提示用户。
+fn init_onnx_runtime() {
+    let explicit = resolve_app_ort_dylib();
+    match core_onnx_infer::init_runtime(explicit.as_deref()) {
+        Ok(handle) => {
+            let info = handle.info();
+            tracing::info!(
+                dylib = ?info.dylib_path.as_deref().map(|p| p.display().to_string()),
+                cuda_dir = ?info.cuda_dll_dir.as_deref().map(|p| p.display().to_string()),
+                "ONNX Runtime 运行时就绪"
+            );
+        }
+        Err(err) => {
+            tracing::warn!(
+                error = %err,
+                "ONNX Runtime 初始化失败（主窗口仍启动，推理能力将在诊断面板里暴露）"
+            );
+        }
+    }
 }
 
 #[tauri::command]
@@ -102,6 +166,20 @@ fn get_diagnostic_report() -> Result<String, String> {
     lines.push(format!("• 模型物理基准区: {}", clean_path_str(&base_dir)));
     let cuda_runtime = ModelManager::resolve_cuda_runtime_dir();
     lines.push(format!("• CUDA 动态库目录: {}", clean_path_str(&cuda_runtime)));
+    match core_onnx_infer::runtime_info() {
+        Some(info) => {
+            let dylib = info
+                .dylib_path
+                .map(|p| clean_path_str(&p))
+                .unwrap_or_else(|| "未加载".to_string());
+            lines.push(format!("• 实际加载的 onnxruntime.dll: {dylib}"));
+            match info.cuda_dll_dir {
+                Some(dir) => lines.push(format!("• 已挂载 CUDA 依赖目录: {}", clean_path_str(&dir))),
+                None => lines.push("• 已挂载 CUDA 依赖目录: 无（CPU 推理）".to_string()),
+            }
+        }
+        None => lines.push("• ONNX Runtime 运行时: 尚未初始化（首次推理时才会探测）".to_string()),
+    }
     lines.push("==================================================".to_string());
     Ok(lines.join("\n"))
 }
@@ -309,116 +387,10 @@ async fn run_format_convert(
     Ok(res)
 }
 
-/// 扫描本地所有 GGUF 模型资产及视觉眼球配对情况
-#[tauri::command]
-fn get_local_gguf_models() -> Result<Vec<GgufModelInfo>, String> {
-    let active_id = GgufModelHub::get_current_active_model_id();
-    Ok(GgufModelHub::scan_local_models(Some(&active_id)))
-}
-
-/// 一键热拔插切换主脑模型并秒级重载推理引擎
-#[tauri::command]
-async fn switch_gguf_model(
-    model_id: String,
-    agent_mgr: State<'_, AgentSessionManager>,
-) -> Result<GgufModelInfo, String> {
-    log::info!("🔄 [ModelHub] 收到一键热拔插切换主脑请求: {}", model_id);
-    let target = GgufModelHub::switch_active_model(&model_id)?;
-
-    // 1. 重启后台 llama-server.exe
-    let model_p = PathBuf::from(&target.file_path);
-    let mm_p = target.mmproj_path.as_ref().map(PathBuf::from);
-    agent::llm_server::LlmServer::restart_with_model(&model_p, mm_p.as_deref())?;
-
-    // 2. 释放旧的桥接进程，下一次用户提问时自动绑定新模型
-    let mut guard = agent_mgr.bridge.lock().await;
-    if let Some(ref bridge) = *guard {
-        let _ = bridge.abort().await;
-    }
-    *guard = None;
-
-    log::info!("🎉 [ModelHub] 成功热拔插切换至新模型: {}", target.id);
-    Ok(target)
-}
-
-/// 辅助函数：拉起新的 Pi Bridge 实例并监听事件
-async fn spawn_fresh_bridge(
-    vram_guard: Arc<VramTokenGuard>,
-    window: &tauri::Window,
-) -> Result<agent_bridge::AgentBridge, String> {
-    let ext_path = std::path::PathBuf::from(r"C:\dev\ai-forge\.pi\extensions\ai_forge_suite.ts");
-    let (bridge, mut rx) = agent_bridge::AgentBridge::spawn(
-        vram_guard,
-        Some(&ext_path),
-        None,
-    )
-    .await
-    .map_err(|e| format!("启动智能体引擎失败: {e}"))?;
-
-    let win_clone = window.clone();
-    tokio::spawn(async move {
-        while let Some(event) = rx.recv().await {
-            let _ = win_clone.emit("agent-event", &event);
-        }
-    });
-
-    Ok(bridge)
-}
-
-#[tauri::command]
-async fn send_agent_prompt(
-    prompt: String,
-    window: tauri::Window,
-    state: State<'_, AppState>,
-    agent_mgr: State<'_, AgentSessionManager>,
-) -> Result<bool, String> {
-    log::info!("🤖 [Agent] 收到用户智能体任务: {}", prompt);
-    let mut guard = agent_mgr.bridge.lock().await;
-
-    // 1. 若当前没有桥接，立即拉起新进程
-    if guard.is_none() {
-        let fresh_bridge = spawn_fresh_bridge(state.vram_guard.clone(), &window).await?;
-        *guard = Some(fresh_bridge);
-    }
-
-    // 2. 尝试向当前进程发送，若遭遇死管道则自动秒级自愈重启
-    let mut retry_needed = false;
-    if let Some(ref bridge) = *guard {
-        if let Err(e) = bridge.send_prompt(&prompt, None).await {
-            log::warn!("⚠️ [Agent] 检测到原有管道已失效 ({e}), 正在自动自愈重启 Pi 引擎...");
-            retry_needed = true;
-        }
-    }
-
-    // 3. 自愈流程：销毁旧实例，拉起全新进程重试下发
-    if retry_needed {
-        *guard = None;
-        let fresh_bridge = spawn_fresh_bridge(state.vram_guard.clone(), &window).await?;
-        fresh_bridge.send_prompt(&prompt, None).await.map_err(|e| format!("重连后下发任务依然失败: {e}"))?;
-        *guard = Some(fresh_bridge);
-        log::info!("✅ [Agent] Pi 引擎已成功自愈重连，任务已顺利下发！");
-    }
-
-    Ok(true)
-}
-
-#[tauri::command]
-async fn abort_agent_task(
-    agent_mgr: State<'_, AgentSessionManager>,
-) -> Result<bool, String> {
-    log::warn!("🛑 [Agent] 收到前端紧急截停智能体指令");
-    let mut guard = agent_mgr.bridge.lock().await;
-    if let Some(ref bridge) = *guard {
-        let _ = bridge.abort().await;
-    }
-    *guard = None;
-    Ok(true)
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     PortableEngine::init();
-    core_onnx_infer::config::ensure_cuda_dll_registered();
+    init_onnx_runtime();
 
     let logs_dir = resolve_log_dir_path();
     let output_dir = PortableEngine::resolve_data_path("outputs")
@@ -430,13 +402,6 @@ pub fn run() {
         output_dir,
         cancel_token: Arc::new(AtomicBool::new(false)),
     };
-
-    let agent_session_manager = AgentSessionManager {
-        bridge: tokio::sync::Mutex::new(None),
-    };
-
-    agent::tool_server::ToolRpcServer::start(app_state.vram_guard.clone());
-    agent::llm_server::LlmServer::start();
 
     let log_plugin = LogBuilder::new()
         .level(log::LevelFilter::Info)
@@ -459,7 +424,6 @@ pub fn run() {
         .plugin(log_plugin)
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(app_state)
-        .manage(agent_session_manager)
         .invoke_handler(tauri::generate_handler![
             is_portable,
             get_quota_status,
@@ -478,11 +442,7 @@ pub fn run() {
             cancel_dependency_downloads,
             install_app_update,
             run_translation,
-            run_image_translation,
-            send_agent_prompt,
-            abort_agent_task,
-            get_local_gguf_models,
-            switch_gguf_model
+            run_image_translation
         ])
         .setup(move |_app| {
             Ok(())

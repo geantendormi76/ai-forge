@@ -1,4 +1,3 @@
-use core_onnx_infer::config::ensure_cuda_dll_registered;
 use service_upscale::{RealESRGANModel, UpscaleService, UpscaleTask};
 use std::path::Path;
 use std::time::Instant;
@@ -13,8 +12,11 @@ async fn test_upscale_whitebox_diagnostics() {
         )
         .try_init();
 
-    // 🛡️ 节点 0: 必须在任何 ORT 接口调用前，第一优先级完成 CUDA 动态库寻址注册
-    ensure_cuda_dll_registered();
+    // 🛡️ 节点 0: 在任何 ORT 接口调用前初始化进程级运行时（探测 onnxruntime.dll 与 CUDA 目录）。
+    // 探测失败不阻断测试：后续模型加载会显式报错，日志里能看到原因。
+    if let Err(err) = core_onnx_infer::init_runtime(None) {
+        eprintln!("[warn] ORT 运行时初始化失败（将导致模型加载失败）: {err}");
+    }
 
     println!("\n======================================================================");
     println!("🚀 [8K 超分 GPU 满血白盒测试点火启动]");

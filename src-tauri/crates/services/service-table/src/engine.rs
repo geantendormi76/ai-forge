@@ -46,8 +46,12 @@ pub struct TableEngine {
 
 impl TableEngine {
     pub fn new(model_path: &Path, dict_path: &Path, device_override: Option<&str>) -> TableResult<Self> {
-        let infer = OrtInfer::new(model_path, device_override)
-            .map_err(|e| TableError::Infer(e.to_string()))?;
+        // 调用方显式给了设备串就尊重它；没给则走硬件自适应（普通笔记本自动落 CPU）。
+        let infer = match device_override {
+            Some(device) => OrtInfer::new(model_path, Some(device)),
+            None => OrtInfer::new_auto(model_path),
+        }
+        .map_err(|e| TableError::Infer(e.to_string()))?;
         let decoder = TableStructureDecode::from_dict_file(dict_path)?;
         Ok(Self {
             infer,

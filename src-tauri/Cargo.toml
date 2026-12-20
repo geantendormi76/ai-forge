@@ -57,7 +57,6 @@ translation = { path = "crates/tools/translation" }
 [workspace]
 members = [
     ".",
-    "crates/core-ipc",
     "crates/core-security",
     "crates/core-models-download",
     "crates/shared-contracts",

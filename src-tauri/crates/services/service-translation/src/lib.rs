@@ -96,7 +96,9 @@ impl TranslationService {
         ctx.decode(&mut batch).context("llama_decode 失败")?;
 
         let mut sampler = LlamaSampler::chain_simple([
-            LlamaSampler::penalties(model.n_vocab(), 64, 1.05, 0.0, 0.0),
+            // llama-cpp-2 =0.1.154 的 penalties 签名不含 n_vocab（0.1.161 才有），
+            // 按文档语义保持 last_n=64 / repeat=1.05 / freq=0 / present=0 不变。
+            LlamaSampler::penalties(64, 1.05, 0.0, 0.0),
             LlamaSampler::temp(0.1),
             LlamaSampler::greedy(),
         ]);
@@ -155,7 +157,11 @@ impl TranslationService {
         let res = tokio::task::spawn_blocking(move || -> Result<Vec<String>, String> {
             let backend = LlamaBackend::init()
                 .map_err(|e| format!("初始化 LlamaBackend 失败: {e}"))?;
+            // CPU 构建下 n_gpu_layers 无副作用，仅在启用 GPU feature 时显式全量卸载到显卡
+            #[cfg(any(feature = "cuda", feature = "vulkan"))]
             let model_params = LlamaModelParams::default().with_n_gpu_layers(1000);
+            #[cfg(not(any(feature = "cuda", feature = "vulkan")))]
+            let model_params = LlamaModelParams::default();
             let model = LlamaModel::load_from_file(&backend, &model_path, &model_params)
                 .map_err(|e| format!("加载 GGUF 翻译模型失败: {e}"))?;
 

@@ -9,7 +9,8 @@ rustflags = [
     "-C", "link-arg=/DELAYLOAD:onnxruntime_providers_cuda.dll",
     "-C", "link-arg=delayimp.lib"
 ]
-
+# MSVC 默认按系统代码页（本机 936/GBK）解释源文件，而 vendored C++ 源码（transcribe-cpp、
+# llama.cpp）是 UTF-8 且注释里含多字节字符，会被误判吞掉后续代码（C2065/C3927 连锁）。
+# cl.exe 读 `CL` 环境变量并前置到每次编译，因此这是无绝对路径、跨机可移植的修法。
 [env]
-CMAKE_GENERATOR = { value = "Ninja", force = true }
-CMAKE_MAKE_PROGRAM = { value = "C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja/ninja.exe", force = true }
+CL = "/utf-8"
