@@ -11,8 +11,8 @@
 use std::path::{Path, PathBuf};
 
 use core_onnx_infer::{
-    resolve_cuda_dll_dir, resolve_ort_dylib, OrtExecutionProvider, OrtInfer, OrtInferError,
-    OrtSessionConfig,
+    resolve_cuda_dll_dir, resolve_ort_dylib, runtime_info, OrtExecutionProvider, OrtInfer,
+    OrtInferError, OrtSessionConfig,
 };
 use serde::Serialize;
 
@@ -280,22 +280,49 @@ fn probe_driver_api(facts: &mut GpuProbeFacts) {
     }
 }
 
-/// 采集全部硬件/加速包事实（Windows 实测驱动 API，其余平台只查文件存在性）。
-fn collect_gpu_probe_facts() -> GpuProbeFacts {
-    let dylib_path = resolve_ort_dylib(None);
+/// 从「已初始化的 ORT 动态库」出发采集加速包事实。纯函数，不碰驱动与全局态，离线可单测。
+///
+/// 单一真相源口径：把运行时**实际加载**的那份 `onnxruntime.dll` 作为显式路径喂回
+/// [`resolve_ort_dylib`] 的优先级链，再以它的父目录探测 CUDA EP 插件与 cuda12 依赖目录。
+/// 不这么做的后果：探测走的是「exe 目录优先」链，而运行时初始化走的是应用层
+/// 「`Data\bin` 优先」链（热更新下发的 GPU 加速包落在那里），两条链在「安装目录 CPU 版 +
+/// `Data\bin` GPU 加速包并存」时会分叉，明明装着加速包却被判成 `CudaPackMissing`。
+///
+/// `registered_cuda_dir` 是运行时初始化时已经注入进程搜索空间的那份 CUDA 依赖目录；
+/// 它已经过 cublas 双 DLL 校验，因此直接采信（它才是真正生效的那份）。
+fn collect_facts_from_dylib(
+    dylib_path: Option<&Path>,
+    registered_cuda_dir: Option<&Path>,
+) -> GpuProbeFacts {
+    let dylib_path = resolve_ort_dylib(dylib_path);
     let dylib_dir = dylib_path.as_deref().and_then(Path::parent);
-    let cuda_dll_dir = resolve_cuda_dll_dir(dylib_dir);
+    let cuda_dll_dir = match registered_cuda_dir {
+        Some(dir) => Some(dir.to_path_buf()),
+        None => resolve_cuda_dll_dir(dylib_dir),
+    };
     let ep_plugin = [dylib_dir, cuda_dll_dir.as_deref()]
         .into_iter()
         .flatten()
         .map(|dir| dir.join(CUDA_EP_PLUGIN))
         .find(|candidate| candidate.is_file());
 
-    let mut facts = GpuProbeFacts {
+    GpuProbeFacts {
         cuda_dll_dir,
         ep_plugin,
         ..GpuProbeFacts::default()
-    };
+    }
+}
+
+/// 采集全部硬件/加速包事实（Windows 实测驱动 API，其余平台只查文件存在性）。
+///
+/// 加速包部分一律以运行时已加载的 dylib 为起点（见 [`collect_facts_from_dylib`]），
+/// 运行时还没初始化时才退回 `resolve_ort_dylib` 的默认优先级链。
+fn collect_gpu_probe_facts() -> GpuProbeFacts {
+    let runtime = runtime_info();
+    let initialized_dylib = runtime.as_ref().and_then(|info| info.dylib_path.as_deref());
+    let registered_cuda_dir = runtime.as_ref().and_then(|info| info.cuda_dll_dir.as_deref());
+
+    let mut facts = collect_facts_from_dylib(initialized_dylib, registered_cuda_dir);
 
     #[cfg(target_os = "windows")]
     {
@@ -336,10 +363,11 @@ pub fn detect_best_session_config() -> OrtSessionConfig {
         return OrtSessionConfig::for_dynamic_batch(OrtExecutionProvider::CUDA { device_id: 0 });
     }
 
+    // `reason` 直接拼进消息正文：它是运维唯一能看懂「为什么这台机器走 CPU」的判据，
+    // 只挂结构化字段容易在日志搬运/裁剪时被丢掉。
     tracing::warn!(
-        reason = %probe.reason,
         driver_present = ?probe.driver_present,
-        "CUDA 不可用，回退 CPU EP（普通笔记本兜底）"
+        "CUDA 不可用，回退 CPU EP（普通笔记本兜底）: {}", probe.reason
     );
     OrtSessionConfig::for_cpu()
 }
@@ -360,8 +388,7 @@ pub fn open_session_auto(model_path: &Path) -> Result<OrtInfer, OrtInferError> {
         Err(err) if wants_gpu => {
             tracing::warn!(
                 model = %model_path.display(),
-                error = %err,
-                "GPU 会话创建失败，显式改用 CPU EP 重试一次"
+                "GPU 会话创建失败，显式改用 CPU EP 重试一次: {}", err
             );
             OrtInfer::new_with_config(model_path, OrtSessionConfig::for_cpu())
         }
@@ -372,6 +399,46 @@ pub fn open_session_auto(model_path: &Path) -> Result<OrtInfer, OrtInferError> {
 #[cfg(test)]
 mod gpu_state_tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    /// 测试用临时目录（不引入 `tempfile` 依赖，退出时显式清理）。
+    struct TempDir {
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let unique = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "app-ort-hardware-{tag}-{}-{unique}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&path).expect("create temp dir");
+            Self { path }
+        }
+
+        fn path(&self) -> &Path {
+            &self.path
+        }
+
+        /// 在临时目录里造出一个空的相对路径文件（父目录自动创建），模拟 DLL 落地。
+        fn touch(&self, relative: &str) -> PathBuf {
+            let target = self.path.join(relative);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).expect("create parent dir");
+            }
+            std::fs::write(&target, b"").expect("write temp file");
+            target
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
 
     /// 一台「驱动合格 + 算力合格 + 加速包齐」机器的完整事实。
     fn ready_facts() -> GpuProbeFacts {
@@ -452,6 +519,58 @@ mod gpu_state_tests {
         assert_eq!(format_driver_raw(12090), "12.9");
         assert_eq!(format_driver_raw(12000), "12.0");
         assert_eq!(format_driver_raw(13000), "13.0");
+    }
+
+    /// 双目录布局回归：安装目录里的 CPU 版 `onnxruntime.dll` 与 `Data\bin` 里的 GPU
+    /// 加速包并存时，已初始化的 dylib 指向后者，探测就必须命中后者，绝不能因为
+    /// exe 目录里有一份 CPU 版而误判「缺加速包」。
+    #[test]
+    fn initialized_data_dir_pack_wins_over_install_dir_cpu_copy() {
+        let dir = TempDir::new("dual-layout");
+        // 安装目录 CPU 版：无 cuda12、无 CUDA EP 插件
+        dir.touch("exe_dir/bin/onnxruntime.dll");
+        // Data\bin GPU 加速包：EP 插件 + cuda12 依赖齐备
+        let gpu_dylib = dir.touch("data_dir/bin/onnxruntime.dll");
+        dir.touch(&format!("data_dir/bin/{CUDA_EP_PLUGIN}"));
+        dir.touch("data_dir/bin/cuda12/cublas64_12.dll");
+        dir.touch("data_dir/bin/cuda12/cublasLt64_12.dll");
+
+        let facts = collect_facts_from_dylib(Some(&gpu_dylib), None);
+
+        assert_eq!(
+            facts.cuda_dll_dir,
+            Some(dir.path().join("data_dir").join("bin").join("cuda12")),
+            "cuda_dll_dir 必须命中 Data\\bin\\cuda12，实际 {:?}",
+            facts.cuda_dll_dir
+        );
+        assert_eq!(
+            facts.ep_plugin,
+            Some(dir.path().join("data_dir").join("bin").join(CUDA_EP_PLUGIN)),
+            "ep_plugin 必须命中 Data\\bin 里的 CUDA EP 插件，实际 {:?}",
+            facts.ep_plugin
+        );
+    }
+
+    /// 运行时已经注册过 CUDA 依赖目录时，探测必须直接复用那份目录（单一真相源），
+    /// 即使 dylib 自己所在目录里没有 EP 插件。
+    #[test]
+    fn registered_cuda_dir_hint_is_reused_for_ep_plugin() {
+        let dir = TempDir::new("registered-cuda");
+        let dylib = dir.touch("exe_dir/bin/onnxruntime.dll");
+        dir.touch("accel/cuda12/cublas64_12.dll");
+        dir.touch("accel/cuda12/cublasLt64_12.dll");
+        dir.touch(&format!("accel/{CUDA_EP_PLUGIN}"));
+
+        let accel = dir.path().join("accel");
+        let facts = collect_facts_from_dylib(Some(&dylib), Some(accel.as_path()));
+
+        assert_eq!(facts.cuda_dll_dir, Some(accel.clone()));
+        assert_eq!(
+            facts.ep_plugin,
+            Some(accel.join(CUDA_EP_PLUGIN)),
+            "EP 插件必须在已注册目录里也找得到，实际 {:?}",
+            facts.ep_plugin
+        );
     }
 
     #[test]

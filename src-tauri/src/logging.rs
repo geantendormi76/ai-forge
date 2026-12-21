@@ -8,7 +8,6 @@
 //! 造成「选了 CPU 还是 CUDA 在日志里看不到」的运维盲区。
 
 use core_security::PortableEngine;
-use std::fmt::Write as _;
 use std::path::PathBuf;
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::{filter::EnvFilter, fmt, layer::SubscriberExt, Layer};
@@ -29,34 +28,52 @@ where
         event: &tracing::Event<'_>,
         _ctx: tracing_subscriber::layer::Context<'_, S>,
     ) {
-        let mut visitor = MessageVisitor::default();
+        let mut visitor = EventTextVisitor::default();
         event.record(&mut visitor);
-        if visitor.message.is_empty() {
+        if visitor.text.is_empty() {
             return;
         }
         // 级别如实透传：warn/error 在 tauri-plugin-log 里不会被 Info 门槛吞掉。
         match *event.metadata().level() {
-            tracing::Level::TRACE => log::trace!("{}", visitor.message),
-            tracing::Level::DEBUG => log::debug!("{}", visitor.message),
-            tracing::Level::INFO => log::info!("{}", visitor.message),
-            tracing::Level::WARN => log::warn!("{}", visitor.message),
-            tracing::Level::ERROR => log::error!("{}", visitor.message),
+            tracing::Level::TRACE => log::trace!("{}", visitor.text),
+            tracing::Level::DEBUG => log::debug!("{}", visitor.text),
+            tracing::Level::INFO => log::info!("{}", visitor.text),
+            tracing::Level::WARN => log::warn!("{}", visitor.text),
+            tracing::Level::ERROR => log::error!("{}", visitor.text),
         }
     }
 }
 
-/// 从事件字段里摘出 `message`（tracing 的 message 字段按 Display 语义落文本）。
+/// 采集事件的全部文本：`message` 原文 + 其余结构化字段（`key=value`）。
+///
+/// 为什么必须连字段一起采：桥接层的落点是 `log` crate，而 `log::Record` 只能带一个
+/// 格式化后的文本参数。只采 `message` 会把 `reason=...` / `cuda_dir=...` 这类运维判据
+/// 整个丢掉（zidian*.log 里就只剩「回退 CPU」而看不到为什么），因此在这里把字段
+/// 内联成文本。
 #[derive(Default)]
-struct MessageVisitor {
-    message: String,
+struct EventTextVisitor {
+    text: String,
 }
 
-impl tracing::field::Visit for MessageVisitor {
+impl EventTextVisitor {
+    /// 追加一段已格式化的文本，字段与 message 之间用单空格分隔。
+    fn push(&mut self, piece: &str) {
+        if !self.text.is_empty() && !piece.is_empty() {
+            self.text.push(' ');
+        }
+        self.text.push_str(piece);
+    }
+}
+
+impl tracing::field::Visit for EventTextVisitor {
     fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
         if field.name() == "message" {
             // `core::fmt::Arguments` 的 Debug 实现即其 Display 输出，不会带引号。
-            write!(self.message, "{value:?}").ok();
+            self.push(&format!("{value:?}"));
+            return;
         }
+        // 其余字段（`%` 包装的 Display 值 Debug 输出不带引号，`?` 值保持 Debug 形态）。
+        self.push(&format!("{}={value:?}", field.name()));
     }
 }
 
@@ -181,7 +198,7 @@ pub fn generate_diagnostic_summary() -> String {
 #[cfg(test)]
 mod tests {
     use super::LogBridgeLayer;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, OnceLock};
     use tracing_subscriber::layer::SubscriberExt;
 
     /// 测试专用 `log` 记录器：把记录文本全部收进内存断言。
@@ -200,23 +217,43 @@ mod tests {
         fn flush(&self) {}
     }
 
+    /// 全局 `log` 记录器在一个测试二进制里只能装一次，因此捕获缓冲区做成进程级共享：
+    /// 多个测试各自发自己唯一的事件文本，再在自己的记录里找。
+    static CAPTURED: OnceLock<Arc<Mutex<Vec<String>>>> = OnceLock::new();
+    static SUBSCRIBER_INSTALLED: OnceLock<()> = OnceLock::new();
+
+    /// 装好共享捕获记录器（幂等）。
+    fn capture_records() -> Arc<Mutex<Vec<String>>> {
+        CAPTURED
+            .get_or_init(|| {
+                let captured = Arc::new(Mutex::new(Vec::new()));
+                log::set_boxed_logger(Box::new(CaptureLogger(captured.clone())))
+                    .expect("测试二进制内只能装一次全局 logger");
+                log::set_max_level(log::LevelFilter::Trace);
+                captured
+            })
+            .clone()
+    }
+
+    /// 与 `init_logging` 同路径装全局订阅器（幂等），绝不碰 `log` 记录器。
+    fn install_bridge_subscriber() {
+        SUBSCRIBER_INSTALLED.get_or_init(|| {
+            // 绝不用 try_init：default feature 带 tracing-log 会抢装 LogTracer。
+            let subscriber = tracing_subscriber::registry().with(LogBridgeLayer);
+            let dispatch: tracing::Dispatch = subscriber.into();
+            assert!(
+                tracing::dispatcher::set_global_default(dispatch).is_ok(),
+                "全局 tracing 订阅器必须能直接装好"
+            );
+        });
+    }
+
     /// 桥接层白盒断言：tracing 事件必须原文（无引号包裹）落进 log 记录，
     /// 级别如实透传。这是「CPU/CUDA 选型能在 zidian*.log 里看到」的机制底座。
     #[test]
     fn bridge_forwards_tracing_events_into_log_records() {
-        let captured = Arc::new(Mutex::new(Vec::new()));
-        log::set_boxed_logger(Box::new(CaptureLogger(captured.clone())))
-            .expect("测试二进制内只能装一次全局 logger");
-        log::set_max_level(log::LevelFilter::Trace);
-
-        // 与 init_logging 同路径：直装订阅器，不碰 log 记录器
-        // （绝不用 try_init：default feature 带 tracing-log 会抢装 LogTracer）。
-        let subscriber = tracing_subscriber::registry().with(LogBridgeLayer);
-        let dispatch: tracing::Dispatch = subscriber.into();
-        assert!(
-            tracing::dispatcher::set_global_default(dispatch).is_ok(),
-            "全局 tracing 订阅器必须能直接装好"
-        );
+        let captured = capture_records();
+        install_bridge_subscriber();
 
         tracing::info!("hello {} world", "cuda");
         tracing::warn!("tile {}/{} done", 3, 8);
@@ -234,6 +271,34 @@ mod tests {
         assert!(
             records.iter().any(|r| r == "plain failure message"),
             "无参 message 也必须原文转发: {records:?}"
+        );
+    }
+
+    /// 结构化字段不得被丢弃：`reason=...` 这类运维判据必须真实出现在日志行里，
+    /// 否则「为什么这台机器走了 CPU」在 zidian*.log 里永远查不到。
+    #[test]
+    fn bridge_keeps_structured_fields_in_log_line() {
+        let captured = capture_records();
+        install_bridge_subscriber();
+
+        tracing::warn!(
+            reason = %"cuda feature 未编译启用",
+            driver_present = ?Option::<bool>::None,
+            "CUDA 不可用，回退 CPU EP"
+        );
+
+        let records = captured.lock().unwrap();
+        assert!(
+            records.iter().any(|r| r.contains("reason=cuda feature 未编译启用")),
+            "reason 字段必须落在日志行里: {records:?}"
+        );
+        assert!(
+            records.iter().any(|r| r.contains("driver_present=None")),
+            "Debug 字段必须落在日志行里: {records:?}"
+        );
+        assert!(
+            records.iter().any(|r| r.contains("CUDA 不可用，回退 CPU EP")),
+            "message 正文必须与字段共存: {records:?}"
         );
     }
 }
