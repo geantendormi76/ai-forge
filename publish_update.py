@@ -6,9 +6,11 @@
     python publish_update.py --no-bump --skip-upload   # 本地复现打包，版本号不动
 
 所有路径由本文件位置推导；所有凭据/远端参数由环境变量给出：
-    TAURI_SIGNING_PRIVATE_KEY_PATH / TAURI_KEY_PASSWORD
+    TAURI_SIGNING_PRIVATE_KEY 或 TAURI_ZIDIAN_AI_SIGNING_KEY（fnox exec --only 注入）
+    TAURI_KEY_PASSWORD
     AI_FORGE_R2_REMOTE（默认 r2:ai-toolkit-assets）
     AI_FORGE_ASSETS_BASE（默认 https://assets.geantendormi.top）
+    AI_FORGE_PUBKEY_PATH（可选，指向仓库外的离线 .pub 备份）
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -54,30 +57,101 @@ def get_file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def resolve_signing_key() -> tuple[Path | None, str]:
-    """定位签名私钥；缺失时如实返回 None，由调用方决定降级还是中止。"""
-    explicit = os.environ.get("TAURI_SIGNING_PRIVATE_KEY")
+def resolve_signing_key() -> tuple[Path | None, str, str]:
+    """定位签名私钥，返回 (明文文件路径或 None, 私钥文本, 来源描述)。
+
+    来源优先级：TAURI_SIGNING_PRIVATE_KEY > TAURI_ZIDIAN_AI_SIGNING_KEY > 明文 .key 文件。
+    第二优先让 `fnox exec --only TAURI_ZIDIAN_AI_SIGNING_KEY` 直接注入私钥，
+    因此不再强依赖硬盘上的明文 .key 文件（它可能已被销毁）。
+    """
+    explicit = os.environ.get("TAURI_SIGNING_PRIVATE_KEY", "").strip()
     if explicit:
-        return None, explicit.strip()
+        return None, explicit, "env:TAURI_SIGNING_PRIVATE_KEY"
+
+    from_fnox = os.environ.get("TAURI_ZIDIAN_AI_SIGNING_KEY", "").strip()
+    if from_fnox:
+        return None, from_fnox, "env:TAURI_ZIDIAN_AI_SIGNING_KEY (fnox)"
 
     key_dir = Path(os.environ.get("USERPROFILE", os.path.expanduser("~"))) / ".tauri"
     key_path = key_dir / "zidian-ai.key"
     if not key_path.is_file():
-        return None, ""
-    return key_path, key_path.read_text(encoding="utf-8").strip()
+        return None, "", "missing"
+    return key_path, key_path.read_text(encoding="utf-8").strip(), f"file:{key_path}"
 
 
-def resolve_pubkey() -> str | None:
-    key_dir = Path(os.environ.get("USERPROFILE", os.path.expanduser("~"))) / ".tauri"
-    pub_path = key_dir / "zidian-ai.key.pub"
-    if not pub_path.is_file():
-        return None
-    raw = pub_path.read_text(encoding="utf-8").strip()
+def normalize_pubkey(raw: str) -> str:
+    """把 .pub 文本规范化为 tauri.conf.json 存放的 base64 形态，便于逐字符比对。"""
+    raw = raw.strip()
     if raw.startswith("ZFc1"):
-        raw = base64.b64decode(raw).decode("utf-8")
+        raw = base64.b64decode(raw).decode("utf-8").strip()
     if not raw.startswith("dW50"):
         raw = base64.b64encode(raw.encode("utf-8")).decode("utf-8")
     return raw
+
+
+def pubkey_candidates() -> list[Path]:
+    """候选 .pub 位置：显式指定 > ~/.tauri > 仓库 public/。
+
+    仓库外的离线备份用 AI_FORGE_PUBKEY_PATH 指进来，以保持本脚本零开发机绝对路径。
+    """
+    override = os.environ.get("AI_FORGE_PUBKEY_PATH", "").strip()
+    home_dir = Path(os.environ.get("USERPROFILE", os.path.expanduser("~")))
+    candidates = []
+    if override:
+        candidates.append(Path(override))
+    candidates.append(home_dir / ".tauri" / "zidian-ai.key.pub")
+    candidates.append(ROOT_DIR / "public" / "zidian-ai.key.pub")
+    return candidates
+
+
+def extract_pubkey_id(pubkey_b64: str) -> str:
+    """从 base64 公钥里抽出 minisign key id，错配时比看 base64 前缀更好定位。"""
+    try:
+        decoded = base64.b64decode(normalize_pubkey(pubkey_b64)).decode("utf-8")
+    except Exception:
+        return ""
+    match = re.search(r"minisign public key: ([0-9A-Fa-f]+)", decoded)
+    return match.group(1) if match else ""
+
+
+def assert_pubkey_gate() -> str:
+    """公钥一致防呆门禁：所有存在的 .pub 必须与 tauri.conf.json 的 pubkey 100% 相等。
+
+    本次错配事故会让构建产出客户端无法验签的更新包，所以宁可中止也不放行。
+    """
+    conf_data = json.loads(TAURI_CONF_PATH.read_text(encoding="utf-8"))
+    updater = (conf_data.get("plugins") or {}).get("updater") or {}
+    configured_pubkey = str(updater.get("pubkey", "")).strip()
+    if not configured_pubkey:
+        fail("tauri.conf.json 缺少 plugins.updater.pubkey，客户端无法验签，中止")
+
+    checked = 0
+    for path in pubkey_candidates():
+        if not path.is_file():
+            continue
+        raw = path.read_text(encoding="utf-8").strip()
+        if not raw:
+            continue
+        normalized = normalize_pubkey(raw)
+        try:
+            decoded = base64.b64decode(normalized).decode("utf-8")
+        except Exception as err:
+            fail(f"{path} 不是合法 base64 公钥: {err}")
+        if "minisign public key:" not in decoded:
+            fail(f"{path} 解码后缺少 'minisign public key:' 标记，不是合法 minisign 公钥")
+        if normalized != configured_pubkey:
+            fail(
+                f"公钥错配！{path} 与 tauri.conf.json plugins.updater.pubkey 不一致，"
+                "继续构建会产出客户端无法验签的更新包，中止。\n"
+                f"    .pub       key id: {extract_pubkey_id(raw) or '<解析失败>'}\n"
+                f"    tauri.conf key id: {extract_pubkey_id(configured_pubkey) or '<解析失败>'}"
+            )
+        checked += 1
+        print(f"  ✅ 公钥门禁通过: {path} == tauri.conf.json ({configured_pubkey[:24]}...)")
+
+    if checked == 0:
+        fail("未找到任何 zidian-ai.key.pub（AI_FORGE_PUBKEY_PATH / ~/.tauri / public/），无法校验公钥一致性，中止")
+    return configured_pubkey
 
 
 def bump_version() -> tuple[str, str]:
@@ -160,11 +234,12 @@ def main() -> int:
     prepare_bins(skip_worker_build=args.skip_worker_build)
 
     print("\n🔑 [工序 3/7] 解析签名私钥与版本号...")
-    key_path, private_key = resolve_signing_key()
-    if key_path is None and not private_key:
-        print(f"  ⚠️  未找到签名私钥（~/.tauri/zidian-ai.key）：更新器签名将缺失，不伪造签名")
-    elif key_path is not None:
-        print(f"  ✅ 签名私钥就绪: {key_path}")
+    key_path, private_key, key_source = resolve_signing_key()
+    if not private_key:
+        print("  ⚠️  未找到签名私钥（环境变量与 ~/.tauri/zidian-ai.key 均空）：更新器签名将缺失，不伪造签名")
+    else:
+        # 只报来源，绝不打印私钥文本或任何片段
+        print(f"  ✅ 签名私钥就绪（来源: {key_source}）")
 
     version_tag = None
     if args.no_bump:
@@ -176,11 +251,7 @@ def main() -> int:
         version_tag = f"v{new_version}"
         print(f"  ✅ 语义化版本自增: v{old_version} ➔ {version_tag}")
 
-    pubkey = resolve_pubkey()
-    if pubkey:
-        print(f"  ✅ 公钥锚定: {pubkey[:28]}... ({len(pubkey)} 字符)")
-    else:
-        print("  ⚠️  未发现 ~/.tauri/zidian-ai.key.pub，tauri.conf.json 内 pubkey 保持原样")
+    assert_pubkey_gate()
 
     print("\n🎨 [工序 4/7] 前端生产编译...")
     if DIST_DIR.exists():
@@ -198,8 +269,27 @@ def main() -> int:
         env["TAURI_SIGNING_PRIVATE_KEY"] = private_key
     if key_path is not None:
         env["TAURI_SIGNING_PRIVATE_KEY_PATH"] = str(key_path)
-    if run(["pnpm", "tauri", "build"], cwd=str(ROOT_DIR), env=env, shell=(os.name == "nt")).returncode != 0:
-        fail("Tauri 打包失败，中止发布（若为更新器签名失败，请补齐 ~/.tauri/zidian-ai.key）")
+    else:
+        # 私钥来自环境变量时绝不能留下 _PATH 指向明文 .key（文件可能已删除，Tauri 会因此报错）
+        env.pop("TAURI_SIGNING_PRIVATE_KEY_PATH", None)
+    build_res = run(
+        ["pnpm", "tauri", "build"],
+        cwd=str(ROOT_DIR),
+        env=env,
+        shell=(os.name == "nt"),
+        capture_output=True,
+        text=True,
+        errors="replace",
+    )
+    if build_res.stdout:
+        print(build_res.stdout)
+    if build_res.stderr:
+        print(build_res.stderr)
+    if build_res.returncode != 0:
+        fail("Tauri 打包失败，中止发布（若为更新器签名失败，请检查签名私钥来源）")
+    if "does not match the public key" in f"{build_res.stdout or ''}{build_res.stderr or ''}":
+        fail("Tauri 构建输出命中公钥错配告警 'does not match the public key'："
+             "该更新包客户端无法验签，显式判失败，绝不上传 R2")
 
     print("\n🔏 [工序 6/7] 提取安装包并生成更新清单...")
     exe_files = sorted(NSIS_DIR.glob("*.exe"), key=lambda f: f.stat().st_mtime, reverse=True)
