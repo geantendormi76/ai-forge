@@ -5,6 +5,8 @@ import { useTauriWindow } from './composables/useTauriWindow';
 import Sidebar from './components/layout/Sidebar.vue';
 import DependencyGateModal from './components/modals/DependencyGateModal.vue';
 import AppUpdateModal from './components/modals/AppUpdateModal.vue';
+import FeedbackModal from './components/modals/FeedbackModal.vue';
+import LogReportModal from './components/modals/LogReportModal.vue';
 import HomeView from './views/HomeView.vue';
 import Upscale48kView from './views/Upscale48kView.vue';
 import FormatConverterView from './views/FormatConverterView.vue';
@@ -82,6 +84,9 @@ onMounted(() => {
     <!-- 4. 全局模态框 -->
     <DependencyGateModal />
     <AppUpdateModal />
+    <!-- 联系作者 / 日志反馈：由侧边栏底部按钮驱动，任意工具页可达（弹窗内部零改动） -->
+    <FeedbackModal v-model:visible="ui.showFeedbackModal" />
+    <LogReportModal v-model:visible="ui.showLogModal" />
 
     <!-- 5. 全局 Toast 提示 -->
     <div v-if="ui.toast显示" class="fixed inset-0 z-[9999] flex items-center justify-center pointer-events-none">

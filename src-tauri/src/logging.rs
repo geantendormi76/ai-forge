@@ -8,9 +8,20 @@
 //! 造成「选了 CPU 还是 CUDA 在日志里看不到」的运维盲区。
 
 use core_security::PortableEngine;
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::{filter::EnvFilter, fmt, layer::SubscriberExt, Layer};
+
+/// 崩溃黑匣子文件名：panic 现场同步 append 落盘，供诊断报告与用户反馈直接引用。
+pub const CRASH_LOG_FILE: &str = "crash.log";
+
+/// tauri-plugin-log 的 Folder 目标文件名前缀（`zidian.log` 与滚动后的 `zidian.<日期>.log`）。
+const ZIDIAN_LOG_PREFIX: &str = "zidian";
+
+/// 诊断报告里附带 `crash.log` 的尾部行数。
+const CRASH_TAIL_LINES: usize = 40;
 
 /// tracing → `log` crate 桥接层：把每条 tracing 事件按级别转发给全局 `log` 记录器，
 /// 由 `tauri-plugin-log` 统一写入 zidian*.log 与 Stdout。
@@ -33,14 +44,32 @@ where
         if visitor.text.is_empty() {
             return;
         }
-        // 级别如实透传：warn/error 在 tauri-plugin-log 里不会被 Info 门槛吞掉。
-        match *event.metadata().level() {
-            tracing::Level::TRACE => log::trace!("{}", visitor.text),
-            tracing::Level::DEBUG => log::debug!("{}", visitor.text),
-            tracing::Level::INFO => log::info!("{}", visitor.text),
-            tracing::Level::WARN => log::warn!("{}", visitor.text),
-            tracing::Level::ERROR => log::error!("{}", visitor.text),
-        }
+        // 级别与 target 双透传：
+        // - 级别如实透传，warn/error 在 tauri-plugin-log 里不会被 Info 门槛吞掉；
+        // - target 必须带原始 tracing 事件的 `metadata.target()`，否则所有底座 crate
+        //   （`ort` / `core_onnx_infer` / `service-*`）的记录都会塌成同一个
+        //   `ai_forge_lib::logging`，`ort=warn` 这类按 target 的过滤规则彻底失效。
+        //
+        // 为什么用 `log::log!` 宏而不是 `log::logger().log(...)`：宏在全局 logger
+        // 尚未装好时是静默 no-op（插件初始化前的早期事件不会 panic），而
+        // `log::logger()` 在无 logger 时会直接 panic。
+        log::log!(
+            target: event.metadata().target(),
+            log_level_of(*event.metadata().level()),
+            "{}",
+            visitor.text
+        );
+    }
+}
+
+/// tracing 级别 → log crate 级别的如实映射（无降级、无静默丢弃）。
+fn log_level_of(level: tracing::Level) -> log::Level {
+    match level {
+        tracing::Level::TRACE => log::Level::Trace,
+        tracing::Level::DEBUG => log::Level::Debug,
+        tracing::Level::INFO => log::Level::Info,
+        tracing::Level::WARN => log::Level::Warn,
+        tracing::Level::ERROR => log::Level::Error,
     }
 }
 
@@ -192,18 +221,266 @@ pub fn generate_diagnostic_summary() -> String {
     lines.push(format!("• CUDA 运行时目录: {:?}", cuda_runtime));
 
     lines.push("=================================".to_string());
-    lines.join("\n")
+    // 脱敏与 get_diagnostic_report 同口径：任何对外输出的诊断文本都不得带真实用户名。
+    redact_user_paths(&lines.join("\n"))
+}
+
+/// 把 panic payload 转成人可读文本（`&str` / `String` 原样，其余走 Debug）。
+fn panic_payload_to_string(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(text) = payload.downcast_ref::<&str>() {
+        return (*text).to_string();
+    }
+    if let Some(text) = payload.downcast_ref::<String>() {
+        return text.clone();
+    }
+    format!("{payload:?}")
+}
+
+/// 崩溃记录文本（纯函数，可离线单测）。
+fn format_crash_record(timestamp: &str, thread: &str, location: &str, payload: &str) -> String {
+    format!(
+        "[{timestamp}] 💥 PANIC\n  thread   = {thread}\n  location = {location}\n  payload  = {payload}\n"
+    )
+}
+
+/// 同步 append 一条崩溃记录进 `<logs_dir>/crash.log`。
+///
+/// 为什么同步：release 档是 `panic = "abort"`，非阻塞队列来不及刷盘进程就已终止。
+fn append_crash_record(logs_dir: &Path, record: &str) -> std::io::Result<()> {
+    let _ = std::fs::create_dir_all(logs_dir);
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(logs_dir.join(CRASH_LOG_FILE))?;
+    file.write_all(record.as_bytes())?;
+    file.flush()?;
+    Ok(())
+}
+
+/// 注册崩溃黑匣子钩子：崩溃前把时间戳、线程名、payload、源码位置同步写进
+/// `<logs_dir>/crash.log`，并同步经 `log::error!` 输出一份。
+///
+/// 铁律：钩子里绝不 panic——二次 panic 会立刻 abort 并抹掉刚写的现场，
+/// 因此所有 I/O 与格式化一律 `let _ =` / 不可失败路径。
+pub fn install_panic_hook(logs_dir: PathBuf) {
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current()
+            .name()
+            .unwrap_or("<unnamed-thread>")
+            .to_string();
+        let location = match info.location() {
+            Some(loc) => format!("{}:{}:{}", loc.file(), loc.line(), loc.column()),
+            None => "<location unknown>".to_string(),
+        };
+        let record = format_crash_record(
+            &format_utc_now(),
+            &thread,
+            &location,
+            &panic_payload_to_string(info.payload()),
+        );
+        let _ = append_crash_record(&logs_dir, &record);
+        log::error!(target: "ai-forge::panic", "{record}");
+    }));
+}
+
+/// 当前 UTC 时间戳 `YYYY-MM-DD HH:MM:SSZ`。
+///
+/// 不引入 `chrono`：崩溃路径上不该为新依赖买单，日历换算只有十几行。
+pub fn format_utc_now() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|delta| delta.as_secs() as i64)
+        .unwrap_or(0);
+    format_utc_timestamp(secs)
+}
+
+/// Unix 秒 → UTC 时间戳（纯函数，可离线单测）。
+fn format_utc_timestamp(secs: i64) -> String {
+    let days = secs.div_euclid(86_400);
+    let second_of_day = secs.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}Z",
+        year,
+        month,
+        day,
+        second_of_day / 3600,
+        (second_of_day % 3600) / 60,
+        second_of_day % 60
+    )
+}
+
+/// 天数 → 格里历 (年, 月, 日)（Howard Hinnant `civil_from_days` 算法）。
+fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
+    let z = days_since_epoch + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let day_of_era = (z - era * 146_097) as u64;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era as i64 + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = (day_of_year - (153 * month_index + 2) / 5 + 1) as u32;
+    let month = if month_index < 10 { month_index + 3 } else { month_index - 9 } as u32;
+    let year = if month <= 2 { year + 1 } else { year };
+    (year, month, day)
+}
+
+/// 列出 `logs_dir` 下全部 `zidian*.log`，附各自修改时间（取不到时间的按 UNIX_EPOCH 算）。
+fn collect_zidian_logs(logs_dir: &Path) -> Vec<(PathBuf, SystemTime)> {
+    // read_dir 失败时当「没有日志」处理：诊断链路不能因为目录不可读而阻断。
+    let entries = std::fs::read_dir(logs_dir).into_iter().flatten();
+    entries
+        .filter_map(|entry| {
+            let path = entry.ok().map(|e| e.path())?;
+            let file_name = path.file_name().and_then(|n| n.to_str())?.to_string();
+            if !file_name.starts_with(ZIDIAN_LOG_PREFIX) || !file_name.ends_with(".log") {
+                return None;
+            }
+            let modified = std::fs::metadata(&path)
+                .and_then(|meta| meta.modified())
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            Some((path, modified))
+        })
+        .collect()
+}
+
+/// `logs_dir` 下按修改时间最新的 `zidian*.log`。
+fn newest_zidian_log(logs_dir: &Path) -> Option<PathBuf> {
+    collect_zidian_logs(logs_dir)
+        .into_iter()
+        .max_by(|a, b| a.1.cmp(&b.1))
+        .map(|(path, _)| path)
+}
+
+/// 取文本末尾 `max_lines` 行（行不足时全量返回）。
+fn tail_lines(text: &str, max_lines: usize) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines.len().saturating_sub(max_lines);
+    if start >= lines.len() {
+        return String::new();
+    }
+    format!("{}\n", lines[start..].join("\n"))
+}
+
+/// 读取最近 `max_lines` 行真实流水日志；存在非空 `crash.log` 时附带其最后
+/// [`CRASH_TAIL_LINES`] 行崩溃现场。返回文本不做脱敏（由调用方决定）。
+pub fn read_recent_log_tail(logs_dir: &Path, max_lines: usize) -> String {
+    let mut report = String::new();
+
+    match newest_zidian_log(logs_dir) {
+        Some(path) => {
+            let file_name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("zidian*.log");
+            report.push_str(&format!("--- 最近 {max_lines} 行流水日志: {file_name} ---\n"));
+            match std::fs::read_to_string(&path) {
+                Ok(text) => report.push_str(&tail_lines(&text, max_lines)),
+                Err(err) => report.push_str(&format!("[读取失败] {err}\n")),
+            }
+        }
+        None => report.push_str("--- 未找到 zidian*.log（应用尚未产生落盘日志）---\n"),
+    }
+
+    let crash_path = logs_dir.join(CRASH_LOG_FILE);
+    if let Ok(crash_text) = std::fs::read_to_string(&crash_path) {
+        if !crash_text.trim().is_empty() {
+            report.push_str(&format!(
+                "\n--- crash.log 最近 {CRASH_TAIL_LINES} 行（崩溃现场）---\n"
+            ));
+            report.push_str(&tail_lines(&crash_text, CRASH_TAIL_LINES));
+        }
+    }
+
+    report
+}
+
+/// 把 `C:\Users\<任意用户名>\`（大小写不敏感，兼容 `/` 与 `\`）脱敏成
+/// `C:\Users\<USER>\`。用户反馈里的绝对路径不该带出真实用户名。
+pub fn redact_user_paths(text: &str) -> String {
+    const REDACTED: &str = r"C:\Users\<USER>\";
+    let chars: Vec<char> = text.chars().collect();
+    let lower: Vec<char> = text.chars().map(|c| c.to_ascii_lowercase()).collect();
+
+    let mut redacted = String::with_capacity(text.len());
+    let mut cursor = 0;
+    while cursor < chars.len() {
+        match redact_span(&lower, cursor) {
+            Some(end) => {
+                redacted.push_str(REDACTED);
+                cursor = end;
+            }
+            None => {
+                redacted.push(chars[cursor]);
+                cursor += 1;
+            }
+        }
+    }
+    redacted
+}
+
+/// 若 `start` 处是一段 `C:<sep>users<sep><用户名><sep>`，返回该段结束后的下标。
+fn redact_span(lowered: &[char], start: usize) -> Option<usize> {
+    const USERS: [char; 5] = ['u', 's', 'e', 'r', 's'];
+
+    let at = |offset: usize| -> Option<char> { lowered.get(start + offset).copied() };
+    if at(0)? != 'c' || at(1)? != ':' {
+        return None;
+    }
+    if !is_path_sep(at(2)?) {
+        return None;
+    }
+    if start + 8 > lowered.len() || !lowered[start + 3..start + 8].eq(USERS.as_slice()) {
+        return None;
+    }
+    if !is_path_sep(at(8)?) {
+        return None;
+    }
+    // 用户名必须非空且以分隔符收尾（`C:\Users\` 这种裸前缀不动）。
+    let mut end = start + 9;
+    while end < lowered.len() && !is_path_sep(lowered[end]) {
+        end += 1;
+    }
+    if end == start + 9 || end >= lowered.len() {
+        return None;
+    }
+    Some(end + 1)
+}
+
+fn is_path_sep(ch: char) -> bool {
+    ch == '\\' || ch == '/'
+}
+
+/// 启动时只保留最近 `keep` 份 `zidian*.log`，返回实际删除份数。
+///
+/// 为什么需要：改用 [`tauri_plugin_log::RotationStrategy::KeepAll`] 后旧日志不会
+/// 被覆盖，磁盘会无限膨胀；这里在插件初始化前把历史份数收敛到 `keep`。
+pub fn prune_old_logs(logs_dir: &Path, keep: usize) -> usize {
+    let mut logs = collect_zidian_logs(logs_dir);
+    logs.sort_by_key(|(_, modified)| std::cmp::Reverse(*modified));
+
+    let mut removed = 0;
+    for (index, (path, _)) in logs.into_iter().enumerate() {
+        if index < keep {
+            continue;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 #[cfg(test)]
 mod tests {
-    use super::LogBridgeLayer;
+    use super::*;
     use std::sync::{Arc, Mutex, OnceLock};
     use tracing_subscriber::layer::SubscriberExt;
 
-    /// 测试专用 `log` 记录器：把记录文本全部收进内存断言。
+    /// 测试专用 `log` 记录器：把 `(target, 文本)` 全部收进内存断言。
     #[derive(Clone)]
-    struct CaptureLogger(Arc<Mutex<Vec<String>>>);
+    struct CaptureLogger(Arc<Mutex<Vec<(String, String)>>>);
 
     impl log::Log for CaptureLogger {
         fn enabled(&self, _metadata: &log::Metadata) -> bool {
@@ -211,7 +488,10 @@ mod tests {
         }
 
         fn log(&self, record: &log::Record) {
-            self.0.lock().unwrap().push(record.args().to_string());
+            self.0.lock().unwrap().push((
+                record.target().to_string(),
+                record.args().to_string(),
+            ));
         }
 
         fn flush(&self) {}
@@ -219,11 +499,13 @@ mod tests {
 
     /// 全局 `log` 记录器在一个测试二进制里只能装一次，因此捕获缓冲区做成进程级共享：
     /// 多个测试各自发自己唯一的事件文本，再在自己的记录里找。
-    static CAPTURED: OnceLock<Arc<Mutex<Vec<String>>>> = OnceLock::new();
+    type CapturedRecords = Arc<Mutex<Vec<(String, String)>>>;
+
+    static CAPTURED: OnceLock<CapturedRecords> = OnceLock::new();
     static SUBSCRIBER_INSTALLED: OnceLock<()> = OnceLock::new();
 
     /// 装好共享捕获记录器（幂等）。
-    fn capture_records() -> Arc<Mutex<Vec<String>>> {
+    fn capture_records() -> CapturedRecords {
         CAPTURED
             .get_or_init(|| {
                 let captured = Arc::new(Mutex::new(Vec::new()));
@@ -261,16 +543,40 @@ mod tests {
 
         let records = captured.lock().unwrap();
         assert!(
-            records.iter().any(|r| r == "hello cuda world"),
+            records.iter().any(|(_, r)| r == "hello cuda world"),
             "带参 message 必须原文转发且无引号: {records:?}"
         );
         assert!(
-            records.iter().any(|r| r == "tile 3/8 done"),
+            records.iter().any(|(_, r)| r == "tile 3/8 done"),
             "多参数 message 必须原文转发: {records:?}"
         );
         assert!(
-            records.iter().any(|r| r == "plain failure message"),
+            records.iter().any(|(_, r)| r == "plain failure message"),
             "无参 message 也必须原文转发: {records:?}"
+        );
+    }
+
+    /// target 透传回归：桥接后记录必须带原 `tracing` 事件的 target，
+    /// 否则所有底座 crate 的记录都塌成同一个模块名，`ort=warn` 类按 target 的
+    /// 过滤规则彻底失效。
+    #[test]
+    fn bridge_preserves_original_tracing_target() {
+        let captured = capture_records();
+        install_bridge_subscriber();
+
+        tracing::info!(target: "ort::session", "ort target passthrough probe");
+        tracing::warn!(target: "service_upscale::pipeline", "service target probe");
+
+        let records = captured.lock().unwrap();
+        assert!(
+            records.iter().any(|(target, r)| target == "ort::session" && r == "ort target passthrough probe"),
+            "ort target 必须原样透传: {records:?}"
+        );
+        assert!(
+            records
+                .iter()
+                .any(|(target, r)| target == "service_upscale::pipeline" && r == "service target probe"),
+            "service target 必须原样透传: {records:?}"
         );
     }
 
@@ -289,16 +595,171 @@ mod tests {
 
         let records = captured.lock().unwrap();
         assert!(
-            records.iter().any(|r| r.contains("reason=cuda feature 未编译启用")),
+            records.iter().any(|(_, r)| r.contains("reason=cuda feature 未编译启用")),
             "reason 字段必须落在日志行里: {records:?}"
         );
         assert!(
-            records.iter().any(|r| r.contains("driver_present=None")),
+            records.iter().any(|(_, r)| r.contains("driver_present=None")),
             "Debug 字段必须落在日志行里: {records:?}"
         );
         assert!(
-            records.iter().any(|r| r.contains("CUDA 不可用，回退 CPU EP")),
+            records.iter().any(|(_, r)| r.contains("CUDA 不可用，回退 CPU EP")),
             "message 正文必须与字段共存: {records:?}"
         );
+    }
+
+    /// 脱敏回归：用户反馈里不得带出真实用户名（大小写、分隔符、中文用户名全兼容）。
+    #[test]
+    fn redact_user_paths_masks_every_drive_users_form() {
+        assert_eq!(
+            redact_user_paths(r"C:\Users\52484\AppData\Local\紫电AI\Data\logs\zidian.log"),
+            r"C:\Users\<USER>\AppData\Local\紫电AI\Data\logs\zidian.log"
+        );
+        // 只脱敏 `C:\Users\<用户名>\` 这一段，其余分隔符形态原样保留
+        assert_eq!(
+            redact_user_paths("c:/users/johnny/Documents/a.mp4"),
+            r"C:\Users\<USER>\Documents/a.mp4"
+        );
+        assert_eq!(
+            redact_user_paths(r"\\?\C:\Users\张三 李四\Desktop\x.pdf"),
+            r"\\?\C:\Users\<USER>\Desktop\x.pdf"
+        );
+        // 裸前缀 / 空用户名 / 非 Users 目录都不得被误伤
+        assert_eq!(redact_user_paths(r"C:\Users\"), r"C:\Users\");
+        assert_eq!(redact_user_paths(r"D:\Users\bob\x"), r"D:\Users\bob\x");
+        assert_eq!(
+            redact_user_paths(r"C:\Program Files\紫电AI\bin"),
+            r"C:\Program Files\紫电AI\bin"
+        );
+        // 幂等：已脱敏文本再过一遍不变
+        let once = redact_user_paths(r"C:\Users\bob\x");
+        assert_eq!(redact_user_paths(&once), once);
+    }
+
+    /// 测试用临时日志目录（不引入 `tempfile` 依赖，退出时显式清理）。
+    struct TempLogDir {
+        path: PathBuf,
+    }
+
+    impl TempLogDir {
+        fn new(tag: &str) -> Self {
+            static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let unique = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "ai-forge-logs-{tag}-{}-{unique}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&path).expect("create temp logs dir");
+            Self { path }
+        }
+
+        fn write(&self, file_name: &str, content: &str) {
+            std::fs::write(self.path.join(file_name), content).expect("write temp log");
+        }
+    }
+
+    impl Drop for TempLogDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    /// 尾部截断回归：取末尾 N 行，并按修改时间选中最新的 `zidian*.log`，
+    /// 附带非空 `crash.log` 的崩溃现场。
+    #[test]
+    fn read_recent_log_tail_tails_newest_log_and_crash() {
+        let dir = TempLogDir::new("tail");
+        // 旧一份先写，再睡一小会儿让 mtime 严格递增（NTFS 分辨率 ~10ms）
+        dir.write("zidian.2020-01-01_00-00-00.log", "stale-old-line\n");
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        let newest_lines: String = (0..10)
+            .map(|index| format!("line-{index}\n"))
+            .collect();
+        dir.write("zidian.log", &newest_lines);
+        dir.write("crash.log", "[2026-08-26 01:02:03Z] 💥 PANIC\n  payload  = 炸了\n");
+
+        let tail = read_recent_log_tail(&dir.path, 5);
+
+        assert!(
+            tail.contains("line-9") && tail.contains("line-5") && !tail.contains("line-4"),
+            "只能保留末尾 5 行，实际:\n{tail}"
+        );
+        assert!(
+            !tail.contains("stale-old-line"),
+            "旧日志不得混进最新一份的尾部，实际:\n{tail}"
+        );
+        assert!(
+            tail.contains("crash.log 最近 40 行") && tail.contains("payload  = 炸了"),
+            "非空 crash.log 必须被附带，实际:\n{tail}"
+        );
+    }
+
+    /// 空 crash.log 与无日志目录都不能谎报内容。
+    #[test]
+    fn read_recent_log_tail_is_honest_when_empty() {
+        let dir = TempLogDir::new("empty");
+        dir.write("crash.log", "   \n");
+        let tail = read_recent_log_tail(&dir.path, 120);
+        assert!(
+            tail.contains("未找到 zidian*.log"),
+            "没有流水日志时必须如实说明，实际:\n{tail}"
+        );
+        assert!(
+            !tail.contains("crash.log 最近"),
+            "空白 crash.log 不得当成崩溃现场，实际:\n{tail}"
+        );
+    }
+
+    /// 收敛回归：KeepAll 下只留最近 `keep` 份，非 zidian 文件（app.*.log / crash.log）不动。
+    #[test]
+    fn prune_old_logs_keeps_only_newest_n() {
+        let dir = TempLogDir::new("prune");
+        for index in 0..4 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            dir.write(&format!("zidian.2026-01-0{index}.log"), "x\n");
+        }
+        dir.write("app.2026-08-26.log", "keep-me\n");
+        dir.write("crash.log", "keep-me-too\n");
+
+        let removed = prune_old_logs(&dir.path, 2);
+        assert_eq!(removed, 2, "4 份留 2 份必须删掉 2 份");
+
+        let survivors: Vec<String> = std::fs::read_dir(&dir.path)
+            .expect("read temp dir")
+            .flatten()
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .collect();
+        assert!(survivors.contains(&"app.2026-08-26.log".to_string()), "第一轨日志不得被删");
+        assert!(survivors.contains(&"crash.log".to_string()), "崩溃黑匣子不得被删");
+        assert_eq!(
+            survivors.iter().filter(|name| name.starts_with("zidian")).count(),
+            2,
+            "zidian*.log 必须只剩 2 份，实际 {survivors:?}"
+        );
+    }
+
+    /// 崩溃记录文本必须同时带上时间戳、线程名、源码位置与 payload（缺一就排不了障）。
+    #[test]
+    fn crash_record_carries_every_forensic_field() {
+        let record = format_crash_record(
+            "2026-08-26 01:02:03Z",
+            "tokio-3",
+            "src/lib.rs:42:9",
+            "session 创建失败",
+        );
+        assert!(record.contains("2026-08-26 01:02:03Z"));
+        assert!(record.contains("tokio-3"));
+        assert!(record.contains("src/lib.rs:42:9"));
+        assert!(record.contains("session 创建失败"));
+    }
+
+    /// UTC 时间戳换算（已知 Unix 秒 → 已知日历，避免崩溃现场时间不可信）。
+    #[test]
+    fn utc_timestamp_formats_known_epoch() {
+        // 期望值均经 ISO-8601 基准对照（node `new Date(s*1000).toISOString()`）
+        assert_eq!(format_utc_timestamp(0), "1970-01-01 00:00:00Z");
+        assert_eq!(format_utc_timestamp(86_399), "1970-01-01 23:59:59Z");
+        assert_eq!(format_utc_timestamp(1_700_000_000), "2023-11-14 22:13:20Z");
+        assert_eq!(format_utc_timestamp(1_756_166_523), "2025-08-26 00:02:03Z");
     }
 }

@@ -2,7 +2,9 @@ import { defineStore } from "pinia";
 import { ref } from "vue";
 import {
   checkToolDependencies,
+  getGpuRuntimeStatus,
   type DependencyItem,
+  type GpuRuntimeStatus,
 } from "../bindings/index";
 
 const USAGE_STORAGE_KEY = "zidian_tool_usage_counts";
@@ -23,6 +25,24 @@ export const useUIStore = defineStore("ui", () => {
   const toast显示 = ref(false);
   const 侧边栏收起 = ref(false);
   let toast定时器: number | null = null;
+
+  // 🌟 全局「联系作者 / 日志反馈」弹窗开关：两个弹窗挂在 App.vue，
+  // 因此侧边栏底部按钮在任意工具页都能直接打开，无需各页各自挂载。
+  const showFeedbackModal = ref(false);
+  const showLogModal = ref(false);
+
+  // 🛡️ GPU 运行状态胶囊数据源（全局唯一一份，侧边栏底部消费）。
+  const gpuStatus = ref<GpuRuntimeStatus | null>(null);
+
+  /** 幂等拉取 GPU 实测状态；探测失败只记警告并让胶囊隐藏，绝不弹窗阻断。 */
+  const loadGpuStatus = async () => {
+    if (gpuStatus.value) return;
+    try {
+      gpuStatus.value = await getGpuRuntimeStatus();
+    } catch (e) {
+      console.warn("⚠️ GPU 硬件状态探测异常（胶囊隐藏）:", e);
+    }
+  };
 
   // 🛡️ 依赖与模型门禁拦截状态机
   const isDependencyModalOpen = ref(false);
@@ -128,6 +148,10 @@ export const useUIStore = defineStore("ui", () => {
     toast类型,
     toast显示,
     弹出提示,
+    showFeedbackModal,
+    showLogModal,
+    gpuStatus,
+    loadGpuStatus,
     侧边栏收起,
     切换侧边栏,
     toolUsageCounts,

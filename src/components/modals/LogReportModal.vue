@@ -39,17 +39,49 @@ watch(
   }
 );
 
-const handleCopy = async () => {
+// 所见即所复制：复制源与展示源同为 reportText（顶部硬件摘要 + 底部 120 行脱敏流水日志
+// + crash.log 尾部）。Clipboard API 在部分 WebView 里会因缺少焦点/权限失败，
+// 因此兜一层 textarea + execCommand，避免用户以为「已复制」实际拿到空串。
+const copyToClipboard = async (text: string): Promise<boolean> => {
   try {
-    await navigator.clipboard.writeText(reportText.value);
-    isCopied.value = true;
-    ui.弹出提示('✅ 诊断报告与流水日志已复制到剪贴板，可直接粘贴发给作者！', 'success');
-    setTimeout(() => {
-      isCopied.value = false;
-    }, 2500);
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
   } catch {
-    ui.弹出提示('复制失败，请手动选取文字复制', 'error');
+    // 落到下面的兜底实现
   }
+
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.setAttribute('readonly', '');
+  textarea.style.position = 'fixed';
+  textarea.style.opacity = '0';
+  document.body.appendChild(textarea);
+  textarea.select();
+  const copied = document.execCommand('copy');
+  document.body.removeChild(textarea);
+  return copied;
+};
+
+const handleCopy = async () => {
+  // 报告仍在抓取中时不给「已复制」的假象
+  if (!reportText.value || isLoading.value) {
+    ui.弹出提示('⏳ 诊断报告仍在抓取，请稍候再复制', 'error');
+    return;
+  }
+
+  const copied = await copyToClipboard(reportText.value);
+  if (!copied) {
+    ui.弹出提示('复制失败，请手动选取文字复制', 'error');
+    return;
+  }
+
+  isCopied.value = true;
+  ui.弹出提示('✅ 诊断报告与流水日志已复制到剪贴板，可直接粘贴发给作者！', 'success');
+  setTimeout(() => {
+    isCopied.value = false;
+  }, 2500);
 };
 
 const handleOpenDir = async () => {

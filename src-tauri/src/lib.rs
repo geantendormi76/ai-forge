@@ -6,7 +6,7 @@ use core_models_download::{
 use core_security::{gatekeeper::Gatekeeper, PortableEngine};
 use format_converter::{service::FormatConvertService, FormatConvertResult, FormatConvertTask};
 use pdf_parse::service::{PdfParseResult, PdfParseService};
-use shared_contracts::VramTokenGuard;
+use shared_contracts::{external, VramTokenGuard};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -151,41 +151,298 @@ async fn open_log_dir(app: tauri::AppHandle) -> Result<bool, String> {
 }
 
 #[tauri::command]
-fn get_diagnostic_report() -> Result<String, String> {
+async fn get_diagnostic_report() -> Result<String, String> {
     let mut lines = Vec::new();
     lines.push("==================================================".to_string());
     lines.push("⚡ 紫电 AI 客户端白盒诊断与运行黑匣子报告".to_string());
     lines.push("==================================================".to_string());
-    lines.push(format!("• 操作系统: {} ({})", std::env::consts::OS, std::env::consts::ARCH));
-    lines.push(format!("• 运行模式: {}", if PortableEngine::is_portable() { "便携免安装模式 (./Data)" } else { "标准模式 (%LOCALAPPDATA%)" }));
-    lines.push(format!("• 日志物理目录: {}", clean_path_str(&resolve_log_dir_path())));
+
+    push_client_section(&mut lines);
+    push_gpu_section(&mut lines);
+    push_cuda_lib_section(&mut lines);
+    push_runtime_files_section(&mut lines);
+    push_model_readiness_section(&mut lines).await;
+    push_disk_section(&mut lines);
+
+    lines.push("==================================================".to_string());
+    lines.push("【7. 最近 120 行真实流水日志（已脱敏）】".to_string());
+    let logs_dir = resolve_log_dir_path();
+    let tail = logging::read_recent_log_tail(&logs_dir, 120);
+    lines.push(tail.trim_end().to_string());
+
+    // 兜底脱敏：上面每一行都已自行脱敏，这里再跑一遍，确保未来新增行也逃不出。
+    Ok(logging::redact_user_paths(&lines.join("\n")))
+}
+
+/// 【1】客户端版本与运行环境。
+fn push_client_section(lines: &mut Vec<String>) {
+    lines.push("【1. 客户端与环境】".to_string());
+    lines.push(format!("• 客户端版本: v{}", env!("CARGO_PKG_VERSION")));
+    lines.push(format!(
+        "• 操作系统: {} ({})",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    ));
+    lines.push(format!(
+        "• 运行模式: {}",
+        if PortableEngine::is_portable() {
+            "便携免安装模式 (./Data)"
+        } else {
+            "标准模式 (%LOCALAPPDATA%)"
+        }
+    ));
+    lines.push(format!(
+        "• 日志物理目录: {}",
+        clean_path_str(&resolve_log_dir_path())
+    ));
+
     #[cfg(target_os = "windows")]
     {
         let nvcuda = Path::new(r"C:\Windows\System32\nvcuda.dll").exists();
         let vcruntime = Path::new(r"C:\Windows\System32\vcruntime140.dll").exists();
-        lines.push(format!("• NVIDIA 显卡驱动: {}", if nvcuda { "✅ 正常 (nvcuda.dll 在线)" } else { "❌ 缺失/未检测到独显" }));
-        lines.push(format!("• 微软 VC++ 运行库: {}", if vcruntime { "✅ 正常" } else { "⚠️ 缺失" }));
+        lines.push(format!(
+            "• NVIDIA 显卡驱动: {}",
+            if nvcuda { "✅ 正常 (nvcuda.dll 在线)" } else { "❌ 缺失/未检测到独显" }
+        ));
+        lines.push(format!(
+            "• 微软 VC++ 运行库: {}",
+            if vcruntime { "✅ 正常" } else { "⚠️ 缺失" }
+        ));
     }
-    let base_dir = ModelManager::resolve_models_base_dir();
-    lines.push(format!("• 模型物理基准区: {}", clean_path_str(&base_dir)));
-    let cuda_runtime = ModelManager::resolve_cuda_runtime_dir();
-    lines.push(format!("• CUDA 动态库目录: {}", clean_path_str(&cuda_runtime)));
+}
+
+/// 【2】GPU 真·四态探测（与首页胶囊同一探源，不自相矛盾）。
+fn push_gpu_section(lines: &mut Vec<String>) {
+    lines.push("【2. GPU 真·四态探测】".to_string());
+    let probe = app_ort::probe_cuda();
+    let state = app_ort::probe_gpu_hardware();
+
+    match &state {
+        app_ort::GpuHardwareState::NoNvidia => lines.push("• GPU 状态: NoNvidia（无可用 NVIDIA 驱动栈）".to_string()),
+        app_ort::GpuHardwareState::DriverTooOld {
+            cuda_version_raw,
+            min_required_raw,
+            reason,
+        } => {
+            lines.push(format!(
+                "• GPU 状态: DriverTooOld（驱动 CUDA {} < 最低要求 {}）: {reason}",
+                app_ort::format_driver_raw(*cuda_version_raw),
+                app_ort::format_driver_raw(*min_required_raw)
+            ));
+        }
+        app_ort::GpuHardwareState::CudaPackMissing {
+            cuda_version_raw,
+            compute_major,
+            reason,
+        } => {
+            lines.push(format!(
+                "• GPU 状态: CudaPackMissing（驱动 CUDA {}、算力 {}.x）: {reason}",
+                app_ort::format_driver_raw(*cuda_version_raw),
+                compute_major
+            ));
+        }
+        app_ort::GpuHardwareState::CudaReady { cuda_version_raw, compute_major } => {
+            lines.push(format!(
+                "• GPU 状态: CudaReady（驱动 CUDA {}、算力 {compute_major}.x）",
+                app_ort::format_driver_raw(*cuda_version_raw)
+            ));
+        }
+    }
+
+    lines.push(format!(
+        "• 本构建是否启用 CUDA EP: {}",
+        if probe.compiled_in { "是" } else { "否（CPU 构建）" }
+    ));
+    lines.push(format!(
+        "• 不可用原因: {}",
+        if probe.reason.is_empty() { "无（CUDA 可用）" } else { probe.reason.as_str() }
+    ));
+    lines.push(format!(
+        "• CUDA EP 插件: {}",
+        probe
+            .ep_plugin
+            .as_deref()
+            .map(|path| format!("✅ {}", clean_path_str(path)))
+            .unwrap_or_else(|| "❌ 未命中 onnxruntime_providers_cuda.dll".to_string())
+    ));
+}
+
+/// 【3】CUDA 动态库目录：必须逐项标注双 DLL 存在/缺失，不能只印一个空目录。
+fn push_cuda_lib_section(lines: &mut Vec<String>) {
+    lines.push("【3. CUDA 动态库目录实测】".to_string());
+    let cuda_dir = ModelManager::resolve_cuda_runtime_dir();
+    lines.push(format!("• 目录: {}", clean_path_str(&cuda_dir)));
+
+    for file_name in ["cublas64_12.dll", "cublasLt64_12.dll"] {
+        let candidate = cuda_dir.join(file_name);
+        if candidate.is_file() {
+            lines.push(format!("• {file_name}: ✅ 存在 ({})", clean_path_str(&candidate)));
+        } else {
+            lines.push(format!("• {file_name}: ❌ 缺失 ({})", clean_path_str(&candidate)));
+        }
+    }
+
     match app_ort::runtime_info() {
         Some(info) => {
             let dylib = info
                 .dylib_path
-                .map(|p| clean_path_str(&p))
+                .map(|path| clean_path_str(&path))
                 .unwrap_or_else(|| "未加载".to_string());
             lines.push(format!("• 实际加载的 onnxruntime.dll: {dylib}"));
             match info.cuda_dll_dir {
-                Some(dir) => lines.push(format!("• 已挂载 CUDA 依赖目录: {}", clean_path_str(&dir))),
+                Some(dir) => lines.push(format!(
+                    "• 已挂载 CUDA 依赖目录: {}",
+                    clean_path_str(&dir)
+                )),
                 None => lines.push("• 已挂载 CUDA 依赖目录: 无（CPU 推理）".to_string()),
             }
         }
-        None => lines.push("• ONNX Runtime 运行时: 尚未初始化（首次推理时才会探测）".to_string()),
+        None => lines.push(
+            "• ONNX Runtime 运行时: 尚未初始化（首次推理时才会探测）".to_string(),
+        ),
     }
-    lines.push("==================================================".to_string());
-    Ok(lines.join("\n"))
+}
+
+/// 【4】核心运行时 6 件套：逐项命中真实路径，而不是只报“bin 目录存在”。
+fn push_runtime_files_section(lines: &mut Vec<String>) {
+    lines.push("【4. 核心运行时 6 件套】".to_string());
+
+    for (file_name, env_key) in [
+        (external::FFMPEG_FILE, external::FFMPEG_ENV),
+        (external::FFPROBE_FILE, external::FFPROBE_ENV),
+        (external::PDFIUM_FILE, external::PDFIUM_ENV),
+        (external::TRANSLATE_WORKER_FILE, external::TRANSLATE_WORKER_ENV),
+    ] {
+        let hit = external::external_binary_candidates(env_key, file_name)
+            .into_iter()
+            .find(|candidate| candidate.is_file());
+        lines.push(format!(
+            "• {file_name}: {}",
+            hit
+                .as_deref()
+                .map(|path| format!("✅ {}", clean_path_str(path)))
+                .unwrap_or_else(|| "❌ 缺失（需手动放置或下载）".to_string())
+        ));
+    }
+
+    lines.push(format!(
+        "• onnxruntime.dll: {}",
+        resolve_app_ort_dylib()
+            .as_deref()
+            .map(|path| format!("✅ {}", clean_path_str(path)))
+            .unwrap_or_else(|| "❌ 缺失（CPU/GPU 均无法推理）".to_string())
+    ));
+
+    // vcruntime140.dll：运行库通常已全局安装，候选链额外覆盖 System32。
+    let mut vcruntime_candidates = vec![PathBuf::from(r"C:\Windows\System32\vcruntime140.dll")];
+    vcruntime_candidates.push(resolve_app_bin_dir().join("vcruntime140.dll"));
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            vcruntime_candidates.push(exe_dir.join("vcruntime140.dll"));
+            vcruntime_candidates.push(exe_dir.join("bin").join("vcruntime140.dll"));
+        }
+    }
+    let vcruntime_hit = vcruntime_candidates.into_iter().find(|candidate| candidate.is_file());
+    lines.push(format!(
+        "• vcruntime140.dll: {}",
+        vcruntime_hit
+            .as_deref()
+            .map(|path| format!("✅ {}", clean_path_str(path)))
+            .unwrap_or_else(|| "❌ 缺失（需安装 VC++ 2015-2022 运行库）".to_string())
+    ));
+}
+
+/// 【5】模型就绪摘要：按工具组汇总就绪数/总数，不逐个刷长列表。
+async fn push_model_readiness_section(lines: &mut Vec<String>) {
+    lines.push("【5. 模型就绪摘要】".to_string());
+    let base_dir = ModelManager::resolve_models_base_dir();
+    lines.push(format!("• 模型物理基准区: {}", clean_path_str(&base_dir)));
+
+    for (group, tool_id) in [
+        ("图片超分", "upscale"),
+        ("PDF 解析", "pdf"),
+        ("图片翻译", "translation"),
+        ("视频字幕", "video-subtitle"),
+    ] {
+        let deps = ModelManager::get_tool_dependencies(&base_dir, tool_id).await;
+        let ready = deps.iter().filter(|item| item.is_ready).count();
+        lines.push(format!(
+            "• {group} ({tool_id}): {ready}/{}",
+            deps.len()
+        ));
+    }
+}
+
+/// 【6】数据目录所在盘剩余空间（直接问 Windows，不引入新依赖）。
+fn push_disk_section(lines: &mut Vec<String>) {
+    lines.push("【6. 磁盘可用空间】".to_string());
+    let data_root = data_root_dir();
+    lines.push(format!("• 数据目录: {}", clean_path_str(&data_root)));
+    match free_space_of(&data_root) {
+        Some((available, total)) => lines.push(format!(
+            "• 所在盘可用: {:.2} GB / 共 {:.2} GB",
+            available as f64 / 1e9,
+            total as f64 / 1e9
+        )),
+        None => lines.push("• 所在盘可用: 本平台未探测（跳过）".to_string()),
+    }
+}
+
+/// `Data` 根目录：便携模式与标准模式各一份口径（与日志/模型寻址同源）。
+fn data_root_dir() -> PathBuf {
+    if let Some(data_dir) = PortableEngine::data_dir() {
+        return data_dir;
+    }
+    if let Ok(local_appdata) = std::env::var("LOCALAPPDATA") {
+        return PathBuf::from(local_appdata).join("紫电AI").join("Data");
+    }
+    PathBuf::from(".")
+}
+
+// Windows 实测盘剩余空间：`GetDiskFreeSpaceExW` 直接查，零新依赖。
+#[cfg(target_os = "windows")]
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetDiskFreeSpaceExW(
+        lp_directory_name: *const u16,
+        lp_free_bytes_available_to_caller: *mut u64,
+        lp_total_number_of_bytes: *mut u64,
+        lp_total_number_of_free_bytes: *mut u64,
+    ) -> i32;
+}
+
+/// 目录所在盘的（可用, 总）字节数；探测失败返回 `None`，由调用方如实注明。
+fn free_space_of(path: &Path) -> Option<(u64, u64)> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut available: u64 = 0;
+        let mut total: u64 = 0;
+        let mut total_free: u64 = 0;
+        // SAFETY：Windows API 入参是合法的宽字符串指针与栈上可变引用，返回值是 BOOL。
+        let ok = unsafe {
+            GetDiskFreeSpaceExW(
+                wide.as_ptr(),
+                &mut available,
+                &mut total,
+                &mut total_free,
+            )
+        };
+        if ok == 0 {
+            return None;
+        }
+        Some((available, total))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = path;
+        None
+    }
 }
 
 #[tauri::command]
@@ -467,6 +724,18 @@ pub fn run() {
     let _log_guard = logging::init_logging();
 
     let logs_dir = resolve_log_dir_path();
+    // 崩溃黑匣子紧接着装：release 是 panic = "abort"，晚装一秒就少一秒现场。
+    logging::install_panic_hook(logs_dir.clone());
+    // KeepAll 保留多份 5 MB 日志，启动时先把历史份数收敛，避免磁盘无限膨胀。
+    let pruned = logging::prune_old_logs(&logs_dir, 5);
+    if pruned > 0 {
+        log::info!(target: "ai-forge::logging", "已清理 {} 份历史 zidian*.log", pruned);
+    }
+
+    // ORT 运行时必须在 VramTokenGuard 之前初始化：探测链以「运行时实际加载的
+    // onnxruntime.dll」为起点，先建 guard 会让并发预算与 GPU 状态胶囊分叉。
+    init_onnx_runtime();
+
     let output_dir = PortableEngine::resolve_data_path("outputs")
         .unwrap_or_else(|| std::env::temp_dir().join("ai_forge_outputs"));
     let _ = std::fs::create_dir_all(&output_dir);
@@ -482,7 +751,8 @@ pub fn run() {
     let log_plugin = LogBuilder::new()
         .level(log::LevelFilter::Info)
         .max_file_size(5_000_000)
-        .rotation_strategy(RotationStrategy::KeepOne)
+        // KeepAll：按日期保留多份，配合上面的 prune_old_logs 收敛份数。
+        .rotation_strategy(RotationStrategy::KeepAll)
         .clear_targets()
         .targets([
             Target::new(TargetKind::Stdout),
@@ -523,11 +793,63 @@ pub fn run() {
         ])
         .setup(move |_app| {
             // setup 阶段 tauri-plugin-log 的全局 logger 已装好：此时发射的黑匣子头
-            // 与 ORT 初始化日志能经桥接层同时落进 zidian*.log 与 app.*.log 双轨。
+            // 能经桥接层同时落进 zidian*.log 与 app.*.log 双轨。
             logging::emit_blackbox_header();
-            init_onnx_runtime();
             Ok(())
         })
         .run(tauri::generate_context!())
         .expect("🚨 启动 紫电 AI 桌面端失败");
+}
+
+#[cfg(test)]
+mod diagnostic_tests {
+    use super::get_diagnostic_report;
+
+    /// 诊断报告必须七段齐备、GPU/cublas/6 件套逐项如实标注，且全文脱敏
+    /// （日志目录必含真实用户名，未脱敏一定泄漏）。
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn diagnostic_report_is_redacted_and_complete() {
+        let report = get_diagnostic_report()
+            .await
+            .expect("诊断报告生成失败");
+
+        for section in [
+            "【1. 客户端与环境】",
+            "【2. GPU 真·四态探测】",
+            "【3. CUDA 动态库目录实测】",
+            "【4. 核心运行时 6 件套】",
+            "【5. 模型就绪摘要】",
+            "【6. 磁盘可用空间】",
+            "【7. 最近 120 行真实流水日志（已脱敏）】",
+        ] {
+            assert!(report.contains(section), "缺少段落 {section}:\n{report}");
+        }
+
+        assert!(
+            report.contains(&format!("• 客户端版本: v{}", env!("CARGO_PKG_VERSION"))),
+            "客户端版本必须如实输出:\n{report}"
+        );
+        assert!(
+            report.contains("cublas64_12.dll") && report.contains("cublasLt64_12.dll"),
+            "CUDA 双 DLL 必须逐项标注存在/缺失:\n{report}"
+        );
+        for file_name in [
+            "ffmpeg.exe",
+            "ffprobe.exe",
+            "pdfium.dll",
+            "onnxruntime.dll",
+            "ai-forge-translate-worker.exe",
+            "vcruntime140.dll",
+        ] {
+            assert!(report.contains(file_name), "缺少 {file_name} 实测行:\n{report}");
+        }
+
+        if let Ok(user_name) = std::env::var("USERNAME") {
+            assert!(
+                !report.contains(&format!(r"C:\Users\{user_name}\")),
+                "报告泄漏了真实用户名:\n{report}"
+            );
+        }
+    }
 }

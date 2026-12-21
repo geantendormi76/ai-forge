@@ -1,14 +1,10 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed } from 'vue';
 import { useUIStore } from '../store/uiStore';
-import { openUrl } from '@tauri-apps/plugin-opener';
-import { getGpuRuntimeStatus, type GpuRuntimeStatus } from '../bindings';
 import Aurora from '../components/effects/Aurora.vue';
 import DotField from '../components/effects/DotField.vue';
 import GradientText from '../components/effects/GradientText.vue';
 import ChromaGrid, { type ChromaCardItem } from '../components/effects/ChromaGrid.vue';
-import FeedbackModal from '../components/modals/FeedbackModal.vue';
-import LogReportModal from '../components/modals/LogReportModal.vue';
 import translationCoverSvg from '../assets/tools/translation/cover.svg';
 import upscaleCoverSvg from '../assets/tools/upscale-48k/cover.svg';
 import videoCoverSvg from '../assets/tools/video-subtitle/cover.svg';
@@ -19,74 +15,10 @@ import {
   Search,
   Sparkles,
   Scan,
-  Globe,
-  Languages,
-  MessageSquareHeart,
-  Terminal,
-  Zap
+  Languages
 } from 'lucide-vue-next';
 
 const ui = useUIStore();
-const showFeedbackModal = ref(false);
-const showLogModal = ref(false);
-
-// 🛡️ GPU 硬件状态胶囊：真·驱动/算力/加速包三重实测判定（get_gpu_runtime_status）。
-const gpuStatus = ref<GpuRuntimeStatus | null>(null);
-
-const capsuleLabel = computed(() => {
-  const state = gpuStatus.value?.hardware.state;
-  switch (state) {
-    case 'no_nvidia':
-      return 'CPU 模式';
-    case 'driver_too_old':
-      return '驱动版本偏低（CPU）';
-    case 'cuda_pack_missing':
-      return '检测到 N 卡 · 开启 GPU 加速';
-    case 'cuda_ready':
-      return '⚡ CUDA 加速已就绪';
-    default:
-      return '';
-  }
-});
-
-const capsuleClass = computed(() => {
-  const state = gpuStatus.value?.hardware.state;
-  switch (state) {
-    case 'no_nvidia':
-      return 'h-9 sm:h-10 px-3.5 sm:px-4 rounded-xl sm:rounded-2xl bg-white/[0.03] border border-white/10 text-[#8b999b] font-bold text-xs tracking-wide transition-all duration-200 flex items-center gap-1.5 shrink-0 cursor-default shadow-md';
-    case 'driver_too_old':
-      return 'h-9 sm:h-10 px-3.5 sm:px-4 rounded-xl sm:rounded-2xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 hover:border-amber-500/60 text-amber-300 hover:text-white font-bold text-xs tracking-wide transition-all duration-200 active:scale-95 flex items-center gap-1.5 shrink-0 cursor-pointer shadow-md';
-    case 'cuda_pack_missing':
-      return 'h-9 sm:h-10 px-3.5 sm:px-4 rounded-xl sm:rounded-2xl bg-[#02c3b4]/15 hover:bg-[#02c3b4]/25 border border-[#02c3b4]/50 hover:border-[#02c3b4]/80 text-[#02c3b4] hover:text-white font-bold text-xs tracking-wide transition-all duration-200 active:scale-95 flex items-center gap-1.5 shrink-0 cursor-pointer shadow-[0_0_16px_rgba(2,195,180,0.2)] hover:scale-[1.02]';
-    case 'cuda_ready':
-      return 'h-9 sm:h-10 px-3.5 sm:px-4 rounded-xl sm:rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 font-bold text-xs tracking-wide transition-all duration-200 flex items-center gap-1.5 shrink-0 cursor-default shadow-md';
-    default:
-      return 'h-9 sm:h-10 px-3.5 sm:px-4 rounded-xl sm:rounded-2xl bg-white/[0.03] border border-white/10 text-[#8b999b] font-bold text-xs tracking-wide flex items-center gap-1.5 shrink-0';
-  }
-});
-
-const handleGpuCapsuleClick = () => {
-  const status = gpuStatus.value;
-  if (!status) return;
-  switch (status.hardware.state) {
-    case 'driver_too_old':
-      ui.弹出提示(`🚨 ${status.hardware.reason}；请升级 NVIDIA 驱动至 ${status.min_driver_note} 或更新`, 'info');
-      break;
-    case 'cuda_pack_missing':
-      ui.openDependencyModal('cuda-pack', [status.pack]);
-      break;
-    default:
-      break;
-  }
-};
-
-onMounted(async () => {
-  try {
-    gpuStatus.value = await getGpuRuntimeStatus();
-  } catch (e) {
-    console.warn('⚠️ GPU 硬件状态探测异常（胶囊隐藏）:', e);
-  }
-});
 
 // 1. 全库工具注册表 (离线高精翻译排头位)
 interface ToolItem {
@@ -202,14 +134,6 @@ const handleChromaClick = (item: ChromaCardItem) => {
     ui.弹出提示('💡 该算子正在端侧并网构建中...', 'info');
   }
 };
-
-const openOfficialWebsite = async () => {
-  try {
-    await openUrl('https://geantendormi.top/');
-  } catch {
-    window.open('https://geantendormi.top/', '_blank');
-  }
-};
 </script>
 
 <template>
@@ -246,8 +170,8 @@ const openOfficialWebsite = async () => {
       <div class="max-w-[1580px] w-full mx-auto space-y-8 flex flex-col justify-between pt-1">
         <!-- 上半区：4:8 黄金栅格 -->
         <section class="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
-          <!-- 左翼：大字标与理念 -->
-          <div class="lg:col-span-5 flex flex-col justify-center space-y-5 pl-1 sm:pl-2">
+          <!-- 左翼：只留大字标（宣传文案与按钮栏已搬到全局侧边栏底部锚定区） -->
+          <div class="lg:col-span-5 flex flex-col justify-center pl-1 sm:pl-2">
             <div>
               <GradientText
                 text="紫电AI"
@@ -255,51 +179,6 @@ const openOfficialWebsite = async () => {
                 :animation-speed="6"
                 class="text-5xl sm:text-6xl lg:text-[68px] font-black tracking-tight"
               />
-            </div>
-            <p class="text-slate-200 text-sm sm:text-[15px] leading-[1.7] max-w-md font-sans">
-              <span class="block text-slate-300">不执着于单点技术的极致拔尖，而是通过全系统协同优化</span>
-              <span class="block text-slate-100 mt-1">让 <span class="text-[#ffb74d] font-bold">廉价 AI + 极致框架</span> 创造最大化生产力</span>
-            </p>
-
-            <!-- 🌟 优化后平铺一排的功能按钮组 (flex-nowrap) -->
-            <div class="flex items-center gap-2.5 pt-2 flex-nowrap w-full overflow-x-auto scrollbar-hide">
-              <button
-                type="button"
-                @click="openOfficialWebsite"
-                class="h-9 sm:h-10 px-3.5 sm:px-4 rounded-xl sm:rounded-2xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/15 hover:border-[#02c3b4]/60 text-white font-bold text-xs tracking-wide transition-all duration-200 active:scale-95 flex items-center gap-1.5 shrink-0 cursor-pointer shadow-[0_8px_24px_rgba(0,0,0,0.35)] hover:scale-[1.02]"
-                title="访问官方网站 (https://geantendormi.top/)"
-              >
-                <Globe :size="14" class="text-[#02c3b4] stroke-[2.2]" />
-                <span>官方网站</span>
-              </button>
-              <button
-                type="button"
-                @click="showFeedbackModal = true"
-                class="h-9 sm:h-10 px-3.5 sm:px-4 rounded-xl sm:rounded-2xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/10 hover:border-white/20 text-[#c4d4d6] hover:text-white font-bold text-xs tracking-wide transition-all duration-200 active:scale-95 flex items-center gap-1.5 shrink-0 cursor-pointer shadow-md hover:scale-[1.02]"
-                title="联系作者 (添加微信)"
-              >
-                <MessageSquareHeart :size="14" class="text-rose-400 stroke-[2.2]" />
-                <span>联系作者</span>
-              </button>
-              <button
-                type="button"
-                @click="showLogModal = true"
-                class="h-9 sm:h-10 px-3.5 sm:px-4 rounded-xl sm:rounded-2xl bg-[#02c3b4]/10 hover:bg-[#02c3b4]/20 border border-[#02c3b4]/30 hover:border-[#02c3b4]/60 text-[#02c3b4] hover:text-white font-bold text-xs tracking-wide transition-all duration-200 active:scale-95 flex items-center gap-1.5 shrink-0 cursor-pointer shadow-[0_0_16px_rgba(2,195,180,0.2)] hover:scale-[1.02]"
-                title="查看运行日志与一键复制诊断信息"
-              >
-                <Terminal :size="14" class="stroke-[2.2]" />
-                <span>日志反馈</span>
-              </button>
-              <button
-                v-if="gpuStatus && capsuleLabel"
-                type="button"
-                @click="handleGpuCapsuleClick"
-                :class="capsuleClass"
-                :title="gpuStatus.hardware.state === 'driver_too_old' ? gpuStatus.hardware.reason : '本机 GPU 硬件实测状态'"
-              >
-                <Zap :size="14" class="stroke-[2.2]" />
-                <span>{{ capsuleLabel }}</span>
-              </button>
             </div>
           </div>
 
@@ -385,10 +264,6 @@ const openOfficialWebsite = async () => {
       </div>
     </div>
 
-    <!-- 4. 🌟 联系作者 (微信二维码模态框) -->
-    <FeedbackModal v-model:visible="showFeedbackModal" />
-
-    <!-- 5. 🌟 日志反馈 (诊断信息一键复制 + 打开日志目录模态框) -->
-    <LogReportModal v-model:visible="showLogModal" />
+    <!-- 4. 联系作者 / 日志反馈已提升至 App.vue 全局挂载（侧边栏底部按钮驱动） -->
   </div>
 </template>

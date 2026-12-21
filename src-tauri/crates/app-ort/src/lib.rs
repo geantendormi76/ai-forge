@@ -22,8 +22,8 @@ mod scale_aware_infer;
 
 pub use compat::{for_control_flow_config, OrtInferExt};
 pub use hardware::{
-    detect_best_session_config, open_session_auto, CudaProbe, probe_cuda, probe_gpu_hardware,
-    GpuHardwareState, MIN_COMPUTE_CAPABILITY_MAJOR, MIN_CUDA_DRIVER_RAW,
+    detect_best_session_config, format_driver_raw, open_session_auto, CudaProbe, probe_cuda,
+    probe_gpu_hardware, GpuHardwareState, MIN_COMPUTE_CAPABILITY_MAJOR, MIN_CUDA_DRIVER_RAW,
 };
 pub use i64_infer::OrtI64Infer;
 pub use scale_aware_infer::OrtScaleAwareInfer;
