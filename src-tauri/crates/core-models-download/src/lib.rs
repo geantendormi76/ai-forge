@@ -358,14 +358,14 @@ pub fn extract_zip_safely(
 
 /// cuda12-ort-pack 依赖规格。
 ///
-/// `size_bytes` / `sha256` 是工单 #10B 任务 3 用 `scripts/pack_cuda_runtime.ps1`
-/// 对真实 DLL 集实测打包得出的值（严禁编造）；编译期可用环境变量
+/// `size_bytes` / `sha256` 是工单 #11 用 `scripts/pack_cuda_runtime.ps1`
+/// 对真实 DLL 集重打包实测得出的值（严禁编造）；编译期可用环境变量
 /// `AI_FORGE_CUDA_PACK_URL` / `AI_FORGE_CUDA_PACK_SHA256` / `AI_FORGE_CUDA_PACK_SIZE` 覆盖。
 pub fn get_cuda_pack_item() -> DependencyItem {
     let url = option_env!("AI_FORGE_CUDA_PACK_URL")
         .unwrap_or("https://assets.geantendormi.top/runtime/cuda12-ort-pack.zip");
     let sha256 = option_env!("AI_FORGE_CUDA_PACK_SHA256").unwrap_or(
-        "5f9db5249bff090543650f088b1508b71a1b36575c5c878083ffb3d6ee3e88a8",
+        "b0735d00829ed04499bdd4f92acb2ff082b2258699be64384b7b94b841ea7634",
     );
     let size_bytes: u64 = option_env!("AI_FORGE_CUDA_PACK_SIZE")
         .and_then(|raw| raw.trim().parse().ok())
