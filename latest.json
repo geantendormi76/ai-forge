@@ -1,11 +1,11 @@
 {
-  "version": "0.1.30",
+  "version": "0.1.31",
   "notes": "紫电 AI 精简运行时安装包：pdfium + onnxruntime(CPU) + ffmpeg shared 随包内建",
-  "pub_date": "2026-12-21T06:59:28Z",
+  "pub_date": "2026-12-21T12:08:50Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://assets.geantendormi.top/downloads/zidian-ai-setup-v0.1.30.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUYUlsVVZyc3dzSC9sam5PNnhSZGoyV0hrd1h6VDU3NVA5a2R1ZVB2c0pCa1A2S1VMa1NoWjBWZDlqVm93NW5aOHdMOGVhYkxld2EwNWV5MUE0YVpEMmxvY0l5S1QzWlFVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3ODM2MzY3CWZpbGU657Sr55S1QUlfMC4xLjMwX3g2NC1zZXR1cC5leGUKL3Fyd3RSMm9ZaXlHV0Q1U250M2lDTVFJMmlkd1J5b016d2krMExYNXVySUJRbVhsYkpXc1lMeG4zblpVYW5Hd3hSMHFEYXNWY0lSb1ZDR2tWQ0dSRHc9PQo="
+      "url": "https://assets.geantendormi.top/downloads/zidian-ai-setup-v0.1.31.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUYUlsVVZyc3dzSHlEV2FGbzlROFZWeUlSVEZZTU4zKzU4UlpGb2x0cTZzSHl5akZ0bUVDcGgvZzZSMXREWTNab2VMOEhQU25nak56TTRyZktCR3NpZ280ZjNmaVRvc1FRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3ODU0OTMwCWZpbGU657Sr55S1QUlfMC4xLjMxX3g2NC1zZXR1cC5leGUKYStiYjZJWlNzUVk1bGlTSlVFU1YrTXpnUHlOTXAvWjAzTEJydVpSU1Q0N3RvQXdFTzJoODJBK3l2UWlzWnlxejIwMUdJbkRQbE1qQ0JoNWFPcW1RQlE9PQo="
     }
   }
 }
